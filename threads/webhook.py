@@ -61,6 +61,7 @@ def receive_webhook():
             if change.get("field") != "comments":
                 continue
             value = change.get("value")
+            comment_id = value.get("id")
             if not value:
                 continue
             from_user_id = value.get("from", {}).get("id")
@@ -72,13 +73,14 @@ def receive_webhook():
         if not access:
             results.append({"entry": th_account_id, "error": "no access record found for account"})
             continue
-        token_expire = datetime.fromisoformat(access["token_expire"])
+        expire = datetime.now(timezone.utc).isoformat()
         reply , comment = sccc.workflow_data(media_id)
         if not reply:
             results.append({"entry": th_account_id, "error": "no reply configured for this media_id"})
             continue
-        access_token = thhh.refresh_threads_tokenww(token_expire, access, th_account_id)
+        access_token = thhh.refresh_threads_tokenww(expire, access, th_account_id)
         result = send_message(reply, access_token, th_account_id, from_user_id)
+
         if not result["success"]:
             results.append({"entry": th_account_id, "error": result})
         else:

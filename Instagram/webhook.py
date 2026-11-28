@@ -40,6 +40,7 @@ def receive_webhook():
             if change.get("field") != "comments":
                 continue
             value = change.get("value")
+            comment_id = value.get("id")
             if not value:
                 continue
             from_user_id = value.get("from", {}).get("id")
