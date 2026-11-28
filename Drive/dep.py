@@ -22,6 +22,7 @@ from flask_cors import CORS
 import hmac
 import tempfile
 import authnew as au
+import re
 from dotenv import load_dotenv
 load_dotenv()
 app = Flask(__name__)
@@ -55,6 +56,10 @@ campaigns_content7 = "Tweet_ID,Published_At,Impressions,Likes,Retweets,Replies,B
 campaigns_content8 = "Pin_ID,Published_At,Impressions,Saves,Clicks,Outbound_Clicks,Engagements,Follower_Gained"
 
 filesss = {"gmail": {"campains.txt": campaigns_content,},"whatsapp": {"campains.txt": campaigns_content1,},"instagram": {"postanalysis.txt": campaigns_content2,"reachanalysis.txt": campaigns_content4},"threads" : {"postanalysis.txt": campaigns_content2,},"youtube" : { "postanalysis.txt":campaigns_content6 },"x": {"postanalysis.txt":campaigns_content7 } ,"pinterst": {"postanalysis.txt":campaigns_content8}}
+
+def extract_file_id(url):
+    match = re.search(r"/d/([a-zA-Z0-9_-]+)", url)
+    return match.group(1) if match else None
 
 def save_tokens( user_id, access_token, refresh_token, expiry,mail):
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -155,10 +160,13 @@ def get_drive_service(user_id):
                 pass
             return None
         except TransportError as e:
+            logger.error(f"unable to grant service to {user_id} due to {e}")
             return None
         except GoogleAuthError as e: 
+            logger.error(f"unable to grant service to {user_id} due to {e}")
             return None
         except Exception as e: 
+            logger.error(f"unable to grant service to {user_id} due to {e}")
             return None 
     return build("drive", "v3", credentials=creds)
 

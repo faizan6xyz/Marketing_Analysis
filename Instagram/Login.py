@@ -198,7 +198,7 @@ def get_authenticated_access_token(user_id, token, account_id):
         token_expiry = token_expiry.replace(tzinfo=timezone.utc)
     if token_expiry - datetime.now(timezone.utc) < timedelta(days=2):
         logger.info(f"refreshing instagram token for account {account_id}")
-        access_token = uploadd.refresh_token(token, user_id, access_token)
+        access_token = uploadd.refresh_token11(token, user_id, access_token)
     return access_token, None
  
 def _is_true(value):
@@ -384,7 +384,7 @@ def story():
         return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
     def post_fn(access_token, ig_user_id, media_urls):
-        uploadd.post_story(access_token=access_token,ig_user_id=ig_user_id,media_size=size[0],media_url=media_urls[0],publish=publish_now,is_video=is_video,media_duration=duration,timmmm=post_time,)
+        uploadd.post_story(access_token=access_token,ig_user_id=ig_user_id,media_size=size[0],media_url=media_urls[0],publish=publish_now,is_video=is_video,media_duration=duration,timmmm=post_time,user_id=tokench["user_id"])
     try:
         executor.submit(_run_jobs, "story", usernames, rows_by_username, tokench, post_fn, tmp_files, token)
     except Exception:
@@ -416,7 +416,7 @@ def photo():
         return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
     def post_fn(access_token, ig_user_id, media_urls):
-        id_post = uploadd.post_photo(access_token=access_token,ig_user_id=ig_user_id,image_url=media_urls[0],caption=caption,media_size=size[0],publish=publish_now,timmmm=post_time,message=message,comment=comment,)
+        id_post = uploadd.post_photo(access_token=access_token,ig_user_id=ig_user_id,image_url=media_urls[0],caption=caption,media_size=size[0],publish=publish_now,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if publish_now and comment and message:
             sccc.inert_workflow(id_post, message, comment)
     try:
@@ -452,7 +452,7 @@ def video():
         return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
     def post_fn(access_token, ig_user_id, media_urls):
-        id_post = uploadd.post_video(access_token=access_token,ig_user_id=ig_user_id,video_url=media_urls[0],media_size=size[0],caption=caption,publish=publish_now,as_reel=True,media_duration=duration,timmmm=post_time,message=message,comment=comment,)
+        id_post = uploadd.post_video(access_token=access_token,ig_user_id=ig_user_id,video_url=media_urls[0],media_size=size[0],caption=caption,publish=publish_now,as_reel=True,media_duration=duration,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if publish_now and comment and message:
             sccc.inert_workflow(id_post, message, comment)
     try:
@@ -488,7 +488,7 @@ def carousel():
         return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
     def post_fn(access_token, ig_user_id, media_urls):
-        id_post = uploadd.post_carousel(access_token=access_token,ig_user_id=ig_user_id,is_video=is_video,media_size=size,media_duration=duration,media_urls=media_urls,publish=publish_now,caption=caption,timmmm=post_time,message=message,comment=comment,)
+        id_post = uploadd.post_carousel(access_token=access_token,ig_user_id=ig_user_id,is_video=is_video,media_size=size,media_duration=duration,media_urls=media_urls,publish=publish_now,caption=caption,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if publish_now and comment and message:
             sccc.inert_workflow(id_post, message, comment)
     try:

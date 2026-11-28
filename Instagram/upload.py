@@ -1,3 +1,4 @@
+import Drive.dep as dpp
 import re
 import json
 import time
@@ -44,16 +45,6 @@ def _validate_media_url(url: str) -> None:
     if not parsed.netloc:
         raise ValueError(f"'{url}' is not a valid absolute URL.")
 
-def refresh_token(token, user_id, access_token):
-    resp = session.get("https://graph.instagram.com/refresh_access_token",params={"grant_type": "ig_refresh_access_token", "access_token": access_token},).json()
-    new_token = resp.get("access_token")
-    seconds = resp.get("expires_in")
-    if new_token and seconds:
-        new_expire = datetime.now(timezone.utc) + timedelta(seconds=seconds)
-        dbimp.update_rows(TABLE_NAME,{"access_token": new_token, "token_expire": new_expire.isoformat()},filters={"id": user_id},)
-        return new_token
-    return access_token
-
 def refresh_token11( IG_user_id, access_token):
     resp = session.get("https://graph.instagram.com/refresh_access_token",params={"grant_type": "ig_refresh_access_token", "access_token": access_token},).json()
     new_token = resp.get("access_token")
@@ -91,16 +82,15 @@ def _request_with_retry(method: str, url: str, access_token: str = None, **kwarg
         return resp
     raise RuntimeError(_redact(f"Request to '{url}' failed after {MAX_RETRIES} attempts: {last_exc}", access_token))
 
-def access_tokenvali(account_id):
-    rows = dbimp.select_rows(TABLE_NAME, select="access_token,token_expire", filters={"account_id": account_id})
-    if not rows :
+def is_iso_datetime(value):
+    try:
+        datetime.fromisoformat(value)
+        return True
+    except (ValueError, TypeError):
         return False
-    row = rows[0]
-    access_token = row["access_token"]
-    token_expiry = row["token_expire"]
-    if token_expiry.tzinfo is None:
-        token_expiry = token_expiry.replace(tzinfo=timezone.utc)
-    if token_expiry - datetime.now(timezone.utc) < timedelta(days=2):
+    
+def access_tokenvali(account_id,token_expiry):
+    if not token_expiry or not is_iso_datetime(token_expiry) : 
         access_token = refresh_token11( account_id, access_token)
     return access_token
 
@@ -172,7 +162,7 @@ def wait_for_container(access_token: str, container_id: str, timeout: int = 300,
         elapsed += interval
     raise TimeoutError(f"Container {container_id} did not finish within {timeout}s")
 
-def post_photo(timmmm,access_token: str, ig_user_id: str, image_url: str, caption: str = "", media_size: int = None, publish: bool = True,comment = "" , message = "" ) -> str:
+def post_photo(timmmm, user_id : str  ,access_token: str, ig_user_id: str, image_url: str, caption: str = "", media_size: int = None, publish: bool = True,comment = "" , message = "" ) -> str:
     _validate_media_url(image_url)
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(days=5)
@@ -182,7 +172,7 @@ def post_photo(timmmm,access_token: str, ig_user_id: str, image_url: str, captio
     if media_size is not None and media_size > MAX_PHOTO_BYTES:
         raise ValueError(f"Photo exceeds max size of {MAX_PHOTO_BYTES} bytes")
     if timmmm > neww  and timmmm < newww  and not publish:
-        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{comment},1234,+++x{message}",typeee="Photo_later", text1="", text2="", text3=caption, media_id=image_url, )
+        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{comment},1234,+++x{message},1234,+++x{user_id}",typeee="Photo_later", text1="", text2="", text3=caption, media_id=image_url, )
         return "Photo added for scheduling"
     params = { "image_url": image_url,
         "caption": caption, "access_token": access_token, } 
@@ -192,9 +182,19 @@ def post_photo(timmmm,access_token: str, ig_user_id: str, image_url: str, captio
         sccc.insert_time(ig_user_id, creation_id, timmmm, access_token)
         return creation_id
     media_id = publish_container('photo', access_token, ig_user_id, creation_id)
+    delete_file_id = dpp.extract_file_id(image_url)
+    try : 
+        service = dpp.get_drive_service(user_id)
+    except Exception as e :
+        logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+    if service :
+        try : 
+            dpp.deleteFile(service,delete_file_id)
+        except Exception as e :
+            logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     return post_query(ig_user_id,access_token,media_id,"photo")
 
-def post_video(timmmm,access_token: str, ig_user_id: str, video_url: str, media_size: int, caption: str = "", as_reel: bool = True, cover_url: str = None,publish: bool = True, media_duration: int = 0, comment = "" , message = "") -> str:
+def post_video(timmmm, user_id : str  ,access_token: str, ig_user_id: str, video_url: str, media_size: int, caption: str = "", as_reel: bool = True, cover_url: str = None,publish: bool = True, media_duration: int = 0, comment = "" , message = "" ) -> str:
     _validate_media_url(video_url)
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(days=5)
@@ -217,7 +217,7 @@ def post_video(timmmm,access_token: str, ig_user_id: str, video_url: str, media_
             raise ValueError(f"Video exceeds max duration of {MAX_VIDEO_SECONDS}s")
     if timmmm > neww  and timmmm < newww  and not publish:
         text111 =  f"{cover_url},{media_duration}"
-        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{comment},1234,+++x{message}" , typeee="Reel_later" if as_reel else "Video_later", text1=as_reel, text2=text111, text3=caption, media_id=video_url, )
+        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{comment},1234,+++x{message},1234,+++x{user_id}" , typeee="Reel_later" if as_reel else "Video_later", text1=as_reel, text2=text111, text3=caption, media_id=video_url, )
         return "Video added for scheduling"
     params = { "video_url": video_url, "caption": caption, "media_type": "REELS" if as_reel else "VIDEO", "access_token": access_token, }
     if cover_url is not None:
@@ -229,9 +229,19 @@ def post_video(timmmm,access_token: str, ig_user_id: str, video_url: str, media_
         sccc.insert_time(ig_user_id, creation_id, timmmm, access_token)
         return creation_id
     media_id = publish_container("video", access_token, ig_user_id, creation_id)
+    delete_file_id = dpp.extract_file_id(video_url)
+    try : 
+        service = dpp.get_drive_service(user_id)
+    except Exception as e :
+        logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+    if service :
+        try : 
+            dpp.deleteFile(service,delete_file_id)
+        except Exception as e :
+            logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     return post_query(ig_user_id,access_token,media_id,"video")
  
-def post_carousel(timmmm,access_token: str, ig_user_id: str,   media_size: list[int], media_duration: list[int], media_urls: list[str], is_video: list[bool], caption: str = "", publish: bool = True,comment = "" , message = "" ) -> str:
+def post_carousel(timmmm, user_id : str  ,access_token: str, ig_user_id: str,   media_size: list[int], media_duration: list[int], media_urls: list[str], is_video: list[bool], caption: str = "", publish: bool = True,comment = "" , message = "" ) -> str:
     if not isinstance(media_duration, list):
         media_duration = json.loads(media_duration[0])
     if not isinstance(media_urls, list):
@@ -259,7 +269,7 @@ def post_carousel(timmmm,access_token: str, ig_user_id: str,   media_size: list[
                 raise ValueError(f"Photo exceeds max size of {MAX_PHOTO_BYTES} bytes")
     if timmmm > neww  and timmmm < newww  and not publish:
         combined = media_size + media_duration
-        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{comment},1234,+++x{message}" , typeee="Carousel_later", text1=json.dumps(is_video), text2=json.dumps(combined), text3=caption, media_id=json.dumps(media_urls),)
+        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{comment},1234,+++x{message},1234,+++x{user_id}" , typeee="Carousel_later", text1=json.dumps(is_video), text2=json.dumps(combined), text3=caption, media_id=json.dumps(media_urls),)
         return "Carousel added for scheduling"
     child_ids = []
     for url, vid in zip(media_urls, is_video):
@@ -281,9 +291,20 @@ def post_carousel(timmmm,access_token: str, ig_user_id: str,   media_size: list[
         sccc.insert_time(ig_user_id, creation_id, timmmm, access_token)
         return creation_id
     media_id = publish_container('carousel', access_token, ig_user_id, creation_id)
+    try : 
+        service = dpp.get_drive_service(user_id)
+    except Exception as e :
+        logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+    if service :
+        for media_url in media_urls :
+            delete_file_id = dpp.extract_file_id(media_url)
+            try : 
+                dpp.deleteFile(service,delete_file_id)
+            except Exception as e :
+                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     return post_query(ig_user_id,access_token,media_id,"carousel")
 
-def post_story( timmmm,access_token: str, ig_user_id: str, media_size: int, media_url: str, is_video: bool = False, publish: bool = True, media_duration: int = 0) -> str:
+def post_story( timmmm, user_id : str  ,access_token: str, ig_user_id: str, media_size: int, media_url: str, is_video: bool = False, publish: bool = True, media_duration: int = 0) -> str:
     _validate_media_url(media_url)
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(days=5)
@@ -298,7 +319,7 @@ def post_story( timmmm,access_token: str, ig_user_id: str, media_size: int, medi
         if media_size > MAX_PHOTO_BYTES:
             raise ValueError(f"Photo exceeds max size of {MAX_PHOTO_BYTES} bytes")
     if timmmm > neww  and timmmm < newww  and not publish:
-        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token="", typeee="Story_later", text1=is_video, text2=media_duration if is_video else 0, text3="", media_id=media_url, )
+        sccc.insert_post( user_id=ig_user_id, scheduled_time=timmmm, access_token=f"{user_id}", typeee="Story_later", text1=is_video, text2=media_duration if is_video else 0, text3="", media_id=media_url, )
         return "Story Added For scheduling"
     params = {"media_type": "STORIES", "access_token": access_token}
     if is_video:
@@ -313,6 +334,16 @@ def post_story( timmmm,access_token: str, ig_user_id: str, media_size: int, medi
         sccc.insert_time(ig_user_id, creation_id, timmmm, access_token)
         return creation_id
     media_id = publish_container("story", access_token, ig_user_id, creation_id)
+    delete_file_id = dpp.extract_file_id(media_url)
+    try : 
+        service = dpp.get_drive_service(user_id)
+    except Exception as e :
+        logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+    if service :
+        try : 
+            dpp.deleteFile(service,delete_file_id)
+        except Exception as e :
+            logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     return story_query(ig_user_id,access_token,media_id,"story")
 
 def get_media_insights(media_id, access_token, story ):
