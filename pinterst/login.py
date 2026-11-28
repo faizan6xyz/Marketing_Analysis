@@ -314,7 +314,7 @@ def _create_video_pin(access, board_id, title, description, file_path, timeout=V
     except (RuntimeError, requests.RequestException, OSError) as e:
         return {"status": "failed", "error": str(e)}
 
-def post_late(account_id , access_token , title, description, board_id,  typee ,drive_file_id):
+def post_late(account_id , title, description, board_id,  typee ,drive_file_id):
     if typee not in ("photo", "video"):
         logger.error(f"post_late: unsupported type {typee}")
         return False

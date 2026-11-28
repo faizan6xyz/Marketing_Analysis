@@ -109,17 +109,19 @@ def _refresh(expire, access, filters):
 def refresh_threads_token(expire, access, token, user_id, username):
     return _refresh(expire, access, {"username": username, "id": user_id})
 
+def is_iso_datetime(value):
+    try:
+        datetime.fromisoformat(value)
+        return True
+    except (ValueError, TypeError):
+        return False
+
 def refresh_threads_tokenww(expire, access, thread_user_id):
-    if expire is None:  # caller does not know the expiry, take it from the db
-        try:
-            rows = dbimp.select_rows( THREADS_TABLE_NAME, select="token_expire", filters={"account_id": thread_user_id}, )
-            expire = rows[0]["token_expire"] if rows else None
-        except Exception as e:
-            logger.error("unable to read token_expire for %s: %s", thread_user_id, e)
-            return access
+    if not expire or not is_iso_datetime(expire) :  # caller does not know the expiry, take it from the db
+        expire = datetime.now(timezone.utc).isoformat()
     return _refresh(expire, access, {"account_id": thread_user_id})
 
-def refresh_threads_token11(expires, accesses, thread_user_ids):
+def refresh_threads_token_multiple(expires, accesses, thread_user_ids):
     return [_refresh(expire, access, {"account_id": thread_user_id}) for expire, access, thread_user_id in zip(expires, accesses, thread_user_ids)]
 
 def parse_aware_timestamp(timestamp: str) -> datetime:
@@ -168,12 +170,15 @@ def process_threads_carousel(access_tokens, threads_user_ids, items, text, publi
 
 def process_threads_text_posts(access_tokens, threads_user_ids, publish_now, timee, text, comment, message, user_id, tpyee, image_url=None, video_url=None):
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
-    newww = datetime.now(timezone.utc) + timedelta(days=5)
+    newww = datetime.now(timezone.utc) + timedelta(hours=72)
     tpyee = (tpyee or "text").lower()
+    deletefile_url = None
     if tpyee == "image":
+        deletefile_url = image_url
         media_id = image_url
     elif tpyee == "video":
         media_id = video_url
+        deletefile_url = video_url
     else:
         media_id = None
     later = (not publish_now) and timee > neww and timee < newww  # container would expire before posting so the job creates it later
@@ -197,6 +202,17 @@ def process_threads_text_posts(access_tokens, threads_user_ids, publish_now, tim
         thread_ids.append(thread_id)
         if publish_now:  # a scheduled post only has a creation id, no thread id to fetch metrics / reply to yet
             add_post_jobs(threads_user_id, access_token, thread_id, f"{tpyee}1", comment, message)
+    if not later : 
+        delete_file_id = dpp.extract_file_id(deletefile_url)
+        try : 
+            service = dpp.get_drive_service(user_id)
+        except Exception as e :
+            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+        if service :
+            try : 
+                dpp.deleteFile(service,delete_file_id)
+            except Exception as e :
+                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     return thread_ids
 
 def get_thread_metrics_csv(user_id: str, media_id: str, access_token: str) -> str:
@@ -451,7 +467,7 @@ def _resolve_time(publish_now, timee_raw):
         return None, (jsonify({"error": "invalid type or missing date/time"}), 400)
     now = datetime.now(timezone.utc)
     lb = now + timedelta(minutes=5)
-    up = now + timedelta(days=4)
+    up = now + timedelta(hours=72)
     if timee < lb or timee > up:
         return None, (jsonify({"error": "invalid time for the posting"}), 400)
     return timee, None
@@ -692,12 +708,23 @@ def post_carousel(access_tokens, threads_user_ids, text, publish_now, timee, com
                 logger.warning("could not remove temp file %s", p)
     try:
         now = datetime.now(timezone.utc)
-        if not publish_now and now + timedelta(hours=24) < timee < now + timedelta(days=5):
+        if not publish_now and now + timedelta(hours=24) < timee < now + timedelta(hours=72):
             combi = json.dumps({"comment": comment, "message": message})  # instead of the delimiter hack
             sccc.insert_post(user_id=json.dumps(threads_user_ids),schedled_time=timee,access_token="",typeee="carousal_later1",text1=combi,text2=user_id,text3=text,media_id=json.dumps(media_urls),)
             logger.info("carousel job added for %s accounts of user %s", len(threads_user_ids), user_id)
         thread_ids = process_threads_carousel(access_tokens, threads_user_ids, media_urls, text,publish_now, timee, comment, message, user_id,)
         logger.info("carousel done for %s, ids=%s", user_id, thread_ids)
+        try : 
+            service = dpp.get_drive_service(user_id)
+        except Exception as e :
+            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+        if service :
+            for media_url in media_urls :
+                delete_file_id = dpp.extract_file_id(media_url)
+                try : 
+                    dpp.deleteFile(service,delete_file_id)
+                except Exception as e :
+                    logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     except Exception:
         logger.exception("carousel post failed for %s", user_id)
         logger.error("carousel post failed")

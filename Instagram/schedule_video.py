@@ -179,28 +179,33 @@ if __name__ == "__main__":
         for row_id, container_id, access_tok, username_id, typess, media_id, hourss, text1, text2, text3 in due:
             try:
                 if typess == "container":
+                    access_token = aaaa.access_tokenvali(username_id,None)
                     aaaa.publish_container(user_id=username_id, access_token=access_tok, creation_id=container_id)
                 elif typess == "Story_later":
-                    access_token = aaaa.access_tokenvali(username_id)
+                    user_id = access_tok
+                    access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
                         reschedule_failed(row_id)
                         continue
-                    aaaa.post_story(now, access_token, username_id, 0, media_id, text1, True, text2)
+                    aaaa.post_story(now,user_id, access_token, username_id, 0, media_id, text1, True, text2)
                 elif typess == "Photo_later":
-                    access_token = aaaa.access_tokenvali(username_id)
+                    comment, message , user_id = access_tok.split(",1234,+++x")
+                    access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
                         reschedule_failed(row_id)
                         continue
-                    aaaa.post_photo(now, access_token, username_id, media_id, text3, 0, True)
+                    aaaa.post_photo(now, user_id, access_token, username_id, media_id, text3, 0, True ,comment , message)
                 elif typess in ("Reel_later", "Video_later"):
-                    access_token = aaaa.access_tokenvali(username_id)
+                    comment, message , user_id = access_tok.split(",1234,+++x")
+                    access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
                         reschedule_failed(row_id)
                         continue
                     cover_url, media_duration = text2.rsplit(",", 1)
-                    aaaa.post_video(now, access_token, username_id, media_id, 0, text3, text1, cover_url, True, media_duration)
+                    aaaa.post_video(now , user_id, access_token, username_id, media_id, 0, text3, text1, cover_url, True, media_duration,comment , message)
                 elif typess == "Carousel_later":
-                    access_token = aaaa.access_tokenvali(username_id)
+                    comment, message , user_id = access_tok.split(",1234,+++x")
+                    access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
                         reschedule_failed(row_id)
                         continue
@@ -212,27 +217,29 @@ if __name__ == "__main__":
                     lengthof = len(combi) // 2
                     media_size = combi[:lengthof]
                     media_duration = combi[lengthof:]
-                    aaaa.post_carousel(now, access_token, username_id, media_size, media_duration, media_id, text1, text3, True)
+                    aaaa.post_carousel(now, user_id, access_token, username_id, media_size, media_duration, media_id, text1, text3, True,comment , message)
                 elif typess == "container1":
+                    expire = datetime.now(timezone.utc).isoformat()
+                    access_token = thhh.refresh_threads_tokenww(expire, access_tok, username_id)
                     thhh.publish_threads_container_sc(user_id=username_id, access_token=access_tok, creation_id=container_id)
                 elif typess == "carousal_later1":
-                    expire = datetime.now(timezone.utc)
-                    access_token = thhh.refresh_threads_token11(expire, access_tok, username_id)
+                    expire = datetime.now(timezone.utc).isoformat()
+                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_carousel(access_token, username_id, media_id, text3, True, now, comment, message, text2)
                 elif typess == "photo_later1":
-                    expire = datetime.now(timezone.utc)
-                    access_token = thhh.refresh_threads_token11(expire, access_tok, username_id)
+                    expire = datetime.now(timezone.utc).isoformat()
+                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "photo", image_url=media_id)
                 elif typess == "text_later1":
-                    expire = datetime.now(timezone.utc)
-                    access_token = thhh.refresh_threads_token11(expire, access_tok, username_id)
+                    expire = datetime.now(timezone.utc).isoformat()
+                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "text")
                 elif typess == "video_later1":
-                    expire = datetime.now(timezone.utc)
-                    access_token = thhh.refresh_threads_token11(expire, access_tok, username_id)
+                    expire = datetime.now(timezone.utc).isoformat()
+                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "video", video_url=media_id)
                 elif typess == "story":
@@ -258,9 +265,9 @@ if __name__ == "__main__":
                 elif typess == "Shorts_later":
                     you.post_later(username_id, media_id, text1, text2, text3)
                 elif typess == "Pin_photo_later":
-                    pin.post_late(username_id, access_tok, text1, text2, text3, "photo", media_id)
+                    pin.post_late(username_id, text1, text2, text3, "photo", media_id)
                 elif typess == "Pin_video_later":
-                    pin.post_late(username_id, access_tok, text1, text2, text3, "video", media_id)
+                    pin.post_late(username_id, text1, text2, text3, "video", media_id)
                 elif typess == "email_later":
                     text1, reply, subject = text1.split(",1234,+++x")
                     campp.upload_lategmail(username_id, text1, text2, text3, media_id, reply, subject)
