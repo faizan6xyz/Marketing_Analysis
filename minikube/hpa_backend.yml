@@ -10,8 +10,8 @@ spec:
     apiVersion: apps/v1
     kind: StatefulSet                # changed from Deployment
     name: backend
-  minReplicas: 4
-  maxReplicas: 8
+  minReplicas: 3
+  maxReplicas: 7
   metrics:
     - type: Resource
       resource:
