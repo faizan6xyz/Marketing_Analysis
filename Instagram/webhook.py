@@ -57,7 +57,8 @@ def receive_webhook():
             return jsonify({"error": "from_user_id and reply are required"}), 400
         access_token = uploadd.refresh_token11( ig_account_id, AKk)
         result = uploadd.send_message(from_user_id, reply, access_token) 
-        if not result["success"]:
+        result1 = uploadd.reply_to_comment(comment_id, comment, access_token)
+        if not result["success"] and result1["success"]:
             return jsonify(result), 400
         return jsonify(result), 200
     return jsonify({"status": "no matching comment changes"}), 200
