@@ -37,9 +37,7 @@ limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 app.config["MAX_CONTENT_LENGTH"] = 70 * 1024 * 1024  # means 70 MB is the maximum request size it could have
 THREADS_TABLE_NAME = "threads"
 THREADS_APP_ID = os.environ.get("Threads_app_id")
-IMAGE_MIME_TYPE = {"image/jpeg","image/png","image/webp"}
-VIDEO_MIME_TYPE = {"video/mp4","video/quicktime",}
-ALLOWED_MIME_TYPES = IMAGE_MIME_TYPE | VIDEO_MIME_TYPE
+ALLOWED_MIME_TYPES = { "image" : {"image/jpeg","image/png","image/webp"}, "video" : {"video/mp4","video/quicktime",}}
 executor = ThreadPoolExecutor(max_workers=4)
 THREADS_APP_SECRET = os.environ.get("Threads_app_secrects")
 MEDIA_EXTENSION = (".mp4", ".mov", ".avi", ".mkv", ".webm",".jpg", ".png","jpeg")
@@ -599,7 +597,7 @@ def post_text(request, publish_now, comment, message, tokench, timee, typepost):
                 os.remove(upload_tmp_path)
                 return
             current_mime = magic.from_file(upload_tmp_path, mime=True)
-            if current_mime not in ALLOWED_MIME_TYPES:
+            if current_mime not in ALLOWED_MIME_TYPES[typepost]:
                 logger.error(f"unsupported file type: {current_mime}")
                 os.remove(upload_tmp_path)
                 return 
@@ -684,11 +682,9 @@ def post_carousel(access_tokens, threads_user_ids, text, publish_now, timee, com
                 logger.exception("failed to save tempfile for user %s", user_id)
                 logger.error("failed to process uploaded file")
             mime = magic.from_file(path, mime=True)
-            if mime not in ALLOWED_MIME_TYPES:
-                logger.error(f"unsupported file type: {mime}")
-            if mime in IMAGE_MIME_TYPE and size > MAX_IMAGE_SIZE:
+            if mime in ALLOWED_MIME_TYPES["image"] and size > MAX_IMAGE_SIZE:
                 logger.error(f"image too large, max {MAX_IMAGE_SIZE}")
-            if mime in VIDEO_MIME_TYPE:
+            if mime in ALLOWED_MIME_TYPES["video"]:
                 if size > MAX_VIDEO_SIZE:
                     logger.error(f"video too large, max {MAX_VIDEO_SIZE}")
                 with VideoFileClip(path) as video:

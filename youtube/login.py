@@ -389,7 +389,7 @@ def youtube_oauth_callback():
     return redirect(homepage, code=302)
 
 @app.route("/upload/short", methods=["POST"])
-@limiter.limit("5 per minute")
+@limiter.limit("3 per minute")
 def upload():
     data = request.form
     token = data.get("token")
