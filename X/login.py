@@ -8,6 +8,7 @@ import secrets
 import requests
 from urllib.parse import urlencode
 import  logging
+import magic
 from moviepy import VideoFileClip
 import tempfile
 from flask_cors import CORS
@@ -36,6 +37,7 @@ serializer = URLSafeTimedSerializer(app.secret_key)
 executor = ThreadPoolExecutor(max_workers=2)
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 X_CLIENT_ID = os.getenv("x_client_id")
+ALLOWED_MIME_TYPES = {"image": {"image/jpeg","image/png","image/webp","image/gif", },"video": {"video/mp4", },}
 X_CLIENT_SECRET = os.getenv("x_client_secret")
 X_REDIRECT_URI = os.getenv("x_redirect_uri")
 BASE_URL = os.getenv("BASE_URL")
@@ -46,10 +48,10 @@ SCOPE = "tweet.read users.read offline.access"
 AUTH_URL = "https://twitter.com/i/oauth2/authorize"
 MAX_FAILURE = 3
 TOKEN_URL = "https://api.twitter.com/2/oauth2/token"
-image_size = 7 * 1024 * 1024
-video_size = 60 * 1024 * 1024
+IMAGE_SIZE = 7 * 1024 * 1024
+VIDEO_SIZE = 60 * 1024 * 1024
 MEDIA_UPLOAD_URL = "https://upload.twitter.com/1.1/media/upload.json"
-duation = 139
+DURATION = 139
 session = requests.Session()    
 
 def upload_image(access_token, file_bytes):
@@ -287,7 +289,7 @@ def tweet_query(user_id,access_token,media_id,typee):
 
 def _authenticate(data,tokench):
     if not tokench["status"]:
-        return None, None, (jsonify({"status": "failed", "reason": tokench["reason"]}), 200) , None
+        return None, None, (jsonify({"status": "failed", "reason": tokench["reason"]}), 200), None
     user_id = tokench["user_id"]
     usernames = data.getlist("username") if hasattr(data, "getlist") else data.get("username")
     text = data.get("text", "")
@@ -296,21 +298,21 @@ def _authenticate(data,tokench):
     analysis = data.get("analytics",False)
     analytic_bool = str(analysis).strip().lower() == "true"
     if not isinstance(usernames, list) or not usernames:
-        return None, None, (jsonify({"error": "username must be a non empty list"}), 400) , None
+        return None, None, (jsonify({"error": "username must be a non empty list"}), 400), None
     now = datetime.now(timezone.utc).isoformat()
     if not analytic_bool :
         counntttt = len(usernames) * 2 
     else :
         counntttt = len(usernames) * 16 # (2 for the post and 14 for the analytics)
     if not lmmm.checkk(tokench["token"],user_id,now, counntttt):
-        return None, None, (jsonify({"error": "limit has been reached"}), 429) , None
+        return None, None, (jsonify({"error": "limit has been reached"}), 429), None
     for username in usernames :
         access_token, err, account_id = get_access_token_by_username(tokench["token"], user_id, username)
         if err:
             return None, None, err ,None
         access_tokens.append(access_token)
         account_ids.append(account_id)
-    return access_tokens, text, None , account_ids
+    return access_tokens, text, None, account_ids
 
 def refresh_x_token(token,user_id, account_id, refresh_token):
     basic_auth = base64.b64encode(f"{X_CLIENT_ID}:{X_CLIENT_SECRET}".encode()).decode()
@@ -338,7 +340,7 @@ def x_login():
     state = serializer.dumps({"user_id": user_id, "code_verifier": code_verifier})
     params = {"response_type": "code", "client_id": X_CLIENT_ID, "redirect_uri": X_REDIRECT_URI, "scope": SCOPE, "state": state, "code_challenge": code_challenge, "code_challenge_method": "S256",    }
     auth_url = AUTH_URL + "?" + urlencode(params)
-    return jsonify({"auth_url": auth_url}) , 200
+    return jsonify({"auth_url": auth_url}), 200
 
 def clean(value):
     return (value or "").split("#", 1)[0].strip()
@@ -390,14 +392,46 @@ def instagram_callback():
         return jsonify({"error": "token stored failed to save", "details": str(e)}), 500
     return redirect(homepage, code=302)
 
-def save_files(files):
+def cleanup_tmp(paths):
+    for path in paths:
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            logger.warning(f"could not remove temp file {path}")
+
+def save_files(uploaded_files,media_type):
+    if not uploaded_files or all(f.filename == "" for f in uploaded_files):
+        return None
+    if media_type == "video" and len(uploaded_files) > 1 :
+        return None
+    if media_type == "photo" and  len(uploaded_files) > 4 :
+        return None
+    tmp_files = []
     saved = []
-    for f in files:
-        suffix = os.path.splitext(f.filename or "")[1] or ".bin"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            f.save(tmp.name)
-            saved.append((tmp.name, f.mimetype))
-    return saved
+    def fail(message):
+        cleanup_tmp([f["path"] for f in tmp_files])
+        logger.warning(f"{media_type} validation failed: {message}")
+        return None, None, None, None, message
+    try:
+        for uploaded_file in uploaded_files:
+            if uploaded_file.filename == "":
+                continue
+            uploaded_file.stream.seek(0, os.SEEK_END)
+            uploaded_file.stream.seek(0)
+            with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                tmp_path = tmp.name
+            tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": uploaded_file.mimetype})
+            uploaded_file.save(tmp_path)
+            current_mime = magic.from_file(tmp_path, mime=True)
+            if current_mime not in ALLOWED_MIME_TYPES[media_type] :
+                logger.error(f"wrong mimetype of the file")
+                return fail("reel failed size/duration validation")
+            saved.append((tmp.name, current_mime))
+    except Exception:
+            cleanup_tmp([f["path"] for f in tmp_files])
+            logger.exception(f"{media_type} validation crashed")
+            raise
 
 def remove_files(files):
     for tmp_path, mimetype in files:
@@ -431,13 +465,13 @@ def post_to_x_text():
             return jsonify({"error": "invalid time for the posting"}), 400
         try :
             list_account_ids = json.dumps(account_id)
-            sccc.insert_post( user_id=list_account_ids, scheduled_time=timee, access_token="", typeee="tweet_later", text1=text,text2="true" if analytic_bool else "" , text3="", media_id="")
+            sccc.insert_post( user_id=list_account_ids, scheduled_time=timee, access_token="", typeee="tweet_later", text1=text,text2="true" if analytic_bool else "", text3="", media_id="")
         except Exception:
             logger.exception(f"failed to schedule the tweet for {account_id} from the user {tokench['user_id']}")
             return jsonify({"error": "failed to schedule"}), 500
         return jsonify({"success": "added"}), 200
     try :
-        executor.submit(tweet_job,text , account_id,access_token,analytic_bool)
+        executor.submit(tweet_job,text, account_id,access_token,analytic_bool)
     except Exception:
         logger.exception(f"failed to queue the tweet for {account_id} from the user {tokench['user_id']}")
         return jsonify({"error": "could not queue the job, try again"}), 503
@@ -481,29 +515,28 @@ def post_to_x_photo():
         up = now + timedelta(hours=72)
         if timee < lb or timee > up:
             return jsonify({"error": "invalid time for the posting"}), 400
-    files = save_files(request.files.getlist("file"))  # the request is gone once we return, so only the saving happens here
     try :
-        executor.submit(tweet_photo,tokench , publish_now , access_token,account_id , timee , text, analytic_bool , files)
+        executor.submit(tweet_photo,tokench, publish_now, access_token,account_id, timee, text, analytic_bool, request)
     except Exception:
         logger.exception(f"failed to queue the photo post for {account_id} from the user {tokench['user_id']}")
-        remove_files(files)
         return jsonify({"error": "could not queue the job, try again"}), 503
     return jsonify({"success": "added"}), 200
 
-def tweet_photo(tokench , publish_now , access_token,account_id , timee , text, analytic_bool , files):
+def tweet_photo(tokench, publish_now, access_token,account_id, timee, text, analytic_bool, request):
+    files = save_files(request.files.getlist("file"),"image")  
     try:
         if not files:
             logger.error(f"no files in the request to post in {account_id}")
             return
-        if len(files) > 4:
-            logger.error(f"too many files in the request to post in {account_id}")
-            return
+        # if len(files) > 4:
+        #     logger.error(f"too many files in the request to post in {account_id}")
+        #     return
         non_images = [p for p, m in files if not (m or "").startswith("image/")]
         if non_images:
             logger.error(f"non image in the request to post in {account_id}")
             return
         for tmp_path, mimetype in files:
-            if os.path.getsize(tmp_path) > image_size:
+            if os.path.getsize(tmp_path) > IMAGE_SIZE:
                 logger.error(f"file_size of {os.path.basename(tmp_path)} exceeds the limit for {account_id}")
                 return
         if not publish_now:
@@ -568,36 +601,35 @@ def post_to_x_video():
         up = now + timedelta(hours=72)
         if timee < lb or timee > up:
             return jsonify({"error": "invalid time for the posting"}), 400
-    files = save_files(request.files.getlist("file"))  # the request is gone once we return, so only the saving happens here
     try :
-        executor.submit(upload_video_job,publish_now,tokench,text,analytic_bool,timee,access_token,account_id,files)
+        executor.submit(upload_video_job,publish_now,tokench,text,analytic_bool,timee,access_token,account_id,request)
     except Exception:
         logger.exception(f"failed to queue the video post for {account_id} from the user {tokench['user_id']}")
-        remove_files(files)
         return jsonify({"error": "could not queue the job, try again"}), 503
     return jsonify({"success": "added"}), 200
 
-def upload_video_job(publish_now,tokench,text,analytic_bool,timee,access_token,account_id,files):
+def upload_video_job(publish_now,tokench,text,analytic_bool,timee,access_token,account_id,request):
+    files = save_files(request.files.getlist("file"),"video")  
     try:
         if not files:
             logger.error(f"no video to post for {account_id}")
             return
-        if len(files) > 1:
-            logger.error(f"more than one video to post for {account_id}")
-            return
+        # if len(files) > 1:
+        #     logger.error(f"more than one video to post for {account_id}")
+        #     return
         tmp_path, mimetype = files[0]
         if not (mimetype or "").startswith("video/"):
             logger.error(f"not mimetype of the video in the file to post for {account_id}")
             return
         file_size_bytes = os.path.getsize(tmp_path)
-        if get_video_duration(tmp_path) > duation or file_size_bytes > video_size:
+        if get_video_duration(tmp_path) > DURATION or file_size_bytes > VIDEO_SIZE:
             logger.error(f"duration or size exceed in the request files to post in {account_id}")
             return
         if not publish_now:
             service = dpp.get_drive_service(tokench["user_id"])
             drive_file_id, drive_err = dpp.upload_path_to_drive( service, tmp_path, os.path.basename(tmp_path), "video/mp4" )
             if drive_err:
-                logger.error(f"failed to upload video to drive for {account_id} , because {drive_err}")
+                logger.error(f"failed to upload video to drive for {account_id}, because {drive_err}")
                 return
             list_account_ids = json.dumps(account_id)
             sccc.insert_post( user_id=list_account_ids, scheduled_time=timee, access_token="", typeee="video_tweet_later", text1=text, text2="true" if analytic_bool else "", text3="", media_id=json.dumps([drive_file_id]), )
@@ -632,7 +664,7 @@ def fetch_x_post_analytics():
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": "failed", "reason": tokench["reason"]}), 200
-    access_token, err , account_id = get_access_token_by_username(tokench["token"], tokench["user_id"], username)
+    access_token, err, account_id = get_access_token_by_username(tokench["token"], tokench["user_id"], username)
     if err:
         return err
     try :
