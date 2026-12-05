@@ -1,3 +1,4 @@
+import magic
 import database.UserDB as dbimp
 import os
 import base64
@@ -39,6 +40,7 @@ limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 PINTEREST_TABLE_NAME = "pinterest"
 PINTEREST_APP_ID = os.environ.get("PINTEREST_APP_ID")
 PINTEREST_APP_SECRET = os.environ.get("PINTEREST_APP_SECRET")
+ALLOWED_MIME_TYPES = {"image": {"image/jpeg","image/png","image/webp","image/bmp","image/tiff", },"video": {"video/mp4","video/quicktime", "video/x-m4v",},}
 PINTEREST_REDIRECT_URI = os.environ.get("PINTEREST_REDIRECT_URI")
 BASE_URL = os.environ.get("BASE_URL")
 image_size = 10 * 1024 * 1024
@@ -441,11 +443,11 @@ def upload_pin_job(kind, access_tokens, title, description, board_id, publish_no
     files = request.files.getlist("file")
     if not files:
         logger.error(f"a {mime_prefix} file is required")
+        return
     if len(files) > 1:
         logger.error(f"only one {mime_prefix} allowed per pin")
+        return
     f = files[0]
-    if not (f.mimetype or "").startswith(f"{mime_prefix}/"):
-        logger.error("unsupported file type in upload")
     tmp_path = None
     try:
         suffix = os.path.splitext(f.filename or "")[1] or suffix_default
@@ -455,6 +457,12 @@ def upload_pin_job(kind, access_tokens, title, description, board_id, publish_no
         if os.path.getsize(tmp_path) > size_limit:
             _remove_quietly(tmp_path)
             logger.error(f"{mime_prefix} exceeds max size")
+            return
+        current_mime = magic.from_file(tmp_path, mime=True)
+        if current_mime not in ALLOWED_MIME_TYPES[kind]:
+            logger.error(f"unsupported file type: {current_mime}")
+            _remove_quietly(tmp_path)
+            return 
         if check_video:
             try:
                 video_length = get_video_duration(tmp_path)
@@ -462,12 +470,15 @@ def upload_pin_job(kind, access_tokens, title, description, board_id, publish_no
                 logger.exception("could not read video duration")
                 _remove_quietly(tmp_path)
                 logger.error("invalid video file")
+                return
             if video_length > duation:
                 _remove_quietly(tmp_path)
                 logger.error("video exceeds allowed duration or size")
+                return
     except Exception:
         logger.exception(f"failed to queue {kind} upload for user {user_id}")
         _remove_quietly(tmp_path)
+        return
     try:
         if kind == "pin_photo":
             results = upload_pin_from_file(access_tokens, title, board_id, publish_now, timee, user_id, tmp_path, f.mimetype, account_ids, "Pin_photo_later", description)
@@ -627,7 +638,7 @@ def post_to_pinterest_photo():
     if not _limit_ok(tokench, len(account_ids)):
         return jsonify({"error": "limit has been reached"}) ,400
     try:
-        executor.submit(upload_pin_job, "pin_photo", access_tokens, title, description, board_id, publish_now, timee, tokench["user_id"],account_ids, "image", ".jpg", image_size, False)
+        executor.submit(upload_pin_job, "photo", access_tokens, title, description, board_id, publish_now, timee, tokench["user_id"],account_ids, "image", ".jpg", image_size, False)
     except Exception:
         logger.exception(f"failed to queue the upload for photo pin for {data.getlist("username")} from the user {user_id}")
     return jsonify({"success": "added"}), 200
@@ -652,7 +663,7 @@ def post_to_pinterest_video():
     if not _limit_ok(tokench, len(account_ids)):
         return jsonify({"error": "limit has been reached"}) ,400
     try :
-        executor.submit(upload_pin_job, "pin_video", access_tokens, title, description, board_id, publish_now, timee, tokench["user_id"], account_ids,"video", ".mp4", max_size, True)
+        executor.submit(upload_pin_job, "video", access_tokens, title, description, board_id, publish_now, timee, tokench["user_id"], account_ids,"video", ".mp4", max_size, True)
     except Exception:
         logger.exception(f"failed to queue the upload for video pin for {data.getlist("username")} from the user {user_id}")
     return jsonify({"success": "added"}), 200

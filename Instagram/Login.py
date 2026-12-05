@@ -43,9 +43,7 @@ SCOPE = "instagram_business_basic,instagram_business_content_publish,instagram_b
 MAX_SIZE = 290 * 1024 * 1024
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm")
 IMAGE_EXTENSIONS = (".jpg", ".png","jpeg")
-IMAGE_MIME_TYPES = {"image/jpeg",}
-VIDEO_MIME_TYPES = {"video/mp4","video/quicktime",}
-ALLOWED_MIME_TYPES = IMAGE_MIME_TYPES | VIDEO_MIME_TYPES
+ALLOWED_MIME_TYPES = {"image": { "image/jpeg", }, "video": { "video/mp4", }, "story": { "image/jpeg","video/mp4", }, "carousel": { "image/jpeg","video/mp4", },}
 MAX_REEL_SECONDS = 15 * 60
 MIN_REEL_SECONDS = 3
 MAX_STORY_SECONDS = 60
@@ -116,10 +114,9 @@ def get_files_and_validate(request, media_type):
             tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": uploaded_file.mimetype})
             uploaded_file.save(tmp_path)
             file_size_on_disk = os.path.getsize(tmp_path)
-            if magic.from_file(tmp_path, mime=True) not in ALLOWED_MIME_TYPES :
+            if magic.from_file(tmp_path, mime=True) not in ALLOWED_MIME_TYPES[media_type] :
                 logger.error(f"wrong mimetype of the file")
-                os.remove(tmp_path)
-                return
+                return fail("reel failed size/duration validation")
             if media_type == "reel":
                 duration = get_duration(tmp_path)
                 if REEL_SIZE < file_size_on_disk or MAX_REEL_SECONDS < duration or duration < MIN_REEL_SECONDS :
@@ -225,8 +222,8 @@ def _load_rows(tokench):
     rows = dbimp.select_rows(TABLE_NAME,select="username,account_id",filters={"id": tokench["user_id"]},)
     return {r["username"]: r for r in rows}
  
-def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, token, request ):
-    tmp_files, is_video, duration, size, error = get_files_and_validate(request, "photo")
+def _run_jobs(typeofpost, usernames, rows_by_username, tokench, post_fn, token, request ):
+    tmp_files, is_video, duration, size, error = get_files_and_validate(request, typeofpost)
     if error:
         return 
     if not lmmm.checkk(tokench["token"], tokench["user_id"], datetime.now(timezone.utc).isoformat(), len(usernames)):
@@ -235,21 +232,21 @@ def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, token, reque
     service = None
     drive_ids = []
     try:
-        logger.info(f"{label} job started for {len(usernames)} account(s)")
+        logger.info(f"{typeofpost} job started for {len(usernames)} account(s)")
         try:
             service = dpp.authenticate_and_get_service(token)
             items, drive_ids, upload_err = upload_files_to_drive(service, tmp_files)
         finally:
             cleanup_tmp([f["path"] for f in tmp_files])
         if upload_err:
-            logger.error(f"{label} job aborted: {upload_err}")
+            logger.error(f"{typeofpost} job aborted: {upload_err}")
             return
         media_urls = [i["webContentLink"] for i in items]
         failures = 0
         successes = 0
         for user in usernames:
             if failures >= MAX_FAILURES:
-                logger.warning(f"aborting {label} job after {MAX_FAILURES} failures")
+                logger.warning(f"aborting {typeofpost} job after {MAX_FAILURES} failures")
                 break
             row = rows_by_username.get(user)
             if row is None:
@@ -264,16 +261,16 @@ def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, token, reque
             try:
                 post_fn(access_token, row["account_id"], media_urls,is_video,size,duration)
                 successes += 1
-                logger.info(f"{label} posted for {user}")
+                logger.info(f"{typeofpost} posted for {user}")
             except Exception:
                 failures += 1
-                logger.exception(f"unable to post {label} for {user}")
-        logger.info(f"{label} job finished: {successes} ok, {failures} failed")
+                logger.exception(f"unable to post {typeofpost} for {user}")
+        logger.info(f"{typeofpost} job finished: {successes} ok, {failures} failed")
         if successes == 0:
             for drive_id in drive_ids:
                 deleteFile(service, drive_ids)
     except Exception:
-        logger.exception(f"{label} job crashed")
+        logger.exception(f"{typeofpost} job crashed")
         if service and drive_ids:
             for drive_id in drive_ids:
                 deleteFile(service, drive_id)

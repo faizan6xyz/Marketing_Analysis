@@ -528,9 +528,6 @@ def tweet_photo(tokench, publish_now, access_token,account_id, timee, text, anal
         if not files:
             logger.error(f"no files in the request to post in {account_id}")
             return
-        # if len(files) > 4:
-        #     logger.error(f"too many files in the request to post in {account_id}")
-        #     return
         non_images = [p for p, m in files if not (m or "").startswith("image/")]
         if non_images:
             logger.error(f"non image in the request to post in {account_id}")
@@ -614,9 +611,6 @@ def upload_video_job(publish_now,tokench,text,analytic_bool,timee,access_token,a
         if not files:
             logger.error(f"no video to post for {account_id}")
             return
-        # if len(files) > 1:
-        #     logger.error(f"more than one video to post for {account_id}")
-        #     return
         tmp_path, mimetype = files[0]
         if not (mimetype or "").startswith("video/"):
             logger.error(f"not mimetype of the video in the file to post for {account_id}")
