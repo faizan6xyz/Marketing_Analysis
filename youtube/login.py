@@ -4,6 +4,7 @@ import json
 import tempfile
 import time
 from datetime import datetime, timezone, timedelta
+import magic
 import requests
 import Instagram.schedule_video as sccc
 from flask import Flask, request, jsonify , redirect
@@ -29,9 +30,12 @@ load_dotenv()
 YOUTUBE_SCOPES = [ "https://www.googleapis.com/auth/youtube.upload","https://www.googleapis.com/auth/youtube.readonly","https://www.googleapis.com/auth/drive.readonly","https://www.googleapis.com/auth/yt-analytics.readonly",]
 CLIENT_SECRETS_FILE = "client_secret.json"
 BASE_URL = os.environ.get("BASE_URL")
-STATE_MAX_AGE = 600  # seconds
-MAX_VIDEO_SIZE = 30 * 1024 * 1024  # 30 MB
+STATE_MAX_AGE = 600  
+MAX_VIDEO_SIZE = 50 * 1024 * 1024  
 RESUMABLE_UPLOAD_MAX_RETRIES = 3
+ALLOWED_MIME_TYPES = {    "video/mp4", "video/quicktime", "video/webm", "video/x-msvideo", "video/x-ms-wmv", "video/mpeg", "video/3gpp", "video/x-flv", "video/ogg"}
+MAX_SHORT_SECONDS = 180
+MAX_FAILURE = 3
 RETRIABLE_STATUS_CODES = (500, 502, 503, 504)
 MAX_UPLOAD_WORKERS = 4
 YOUTUBE_API_KEY = os.getenv("Youtube_api_key")
@@ -40,7 +44,7 @@ os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("drive_api")
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 31 * 1024 * 1024  # means 31 MB is the maximum request size it could have 
+app.config["MAX_CONTENT_LENGTH"] = 51 * 1024 * 1024   
 executor = ThreadPoolExecutor(max_workers=2)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 Clientid = os.environ.get("client_id")
@@ -53,9 +57,6 @@ CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST",
 TABLE_NAME = "youtube"
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 serializer = URLSafeTimedSerializer(app.secret_key)
-MAX_SHORT_SECONDS = 180
-MAX_FAILURE = 3
-ALLOWED_VIDEO_MIMETYPES = {"video/mp4", "video/quicktime", "video/webm"}
 session = requests.Session()    
 
 def get_video_duration(file_path):
@@ -311,8 +312,7 @@ def _upload_one_account(account_ids, token, user_id, upload_tmp_path, mimetype, 
 def upload_video_to_youtube_channel(creds, tmp_path, mimetype, title, description="", tags=None, category_id="22", privacy_status="public"):
     youtube_service = build("youtube", "v3", credentials=creds, cache_discovery=False)
     media = MediaFileUpload(tmp_path, mimetype=mimetype, chunksize=10 * 1024 * 1024, resumable=True)
-    body = { "snippet": {"title": title, "description": description, "tags": tags or [], "categoryId": category_id},
-        "status": {"privacyStatus": privacy_status}, }
+    body = { "snippet": {"title": title, "description": description, "tags": tags or [], "categoryId": category_id},"status": {"privacyStatus": privacy_status}, }
     request_ = youtube_service.videos().insert(part="snippet,status", body=body, media_body=media)
     return _upload_resumable_with_retry(request_)
 
@@ -438,13 +438,9 @@ def upload_short_job(request , caption, description, tags, accounts, token, user
     uploaded_file = request.files.get("file")
     if not uploaded_file or uploaded_file.filename == "":
         logger.error("file required (form-data field: file)")
-    if uploaded_file.mimetype not in ALLOWED_VIDEO_MIMETYPES:
-        logger.error(f"unsupported file type: {uploaded_file.mimetype}")
+        return
     uploaded_file.stream.seek(0, os.SEEK_END)
-    size = uploaded_file.stream.tell()
     uploaded_file.stream.seek(0)
-    if size > MAX_VIDEO_SIZE:
-        logger.error( f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
     try:
         suffix = os.path.splitext(uploaded_file.filename)[1] or ".mp4"
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -452,8 +448,17 @@ def upload_short_job(request , caption, description, tags, accounts, token, user
             upload_tmp_path = tmp.name
     except :
         logger.error(f"failed to save the tempfile for the user {user_id}")
-        if upload_tmp_path and os.path.exists(upload_tmp_path):
-            os.remove(upload_tmp_path)
+        os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
+        return 
+    current_mime = magic.from_file(upload_tmp_path, mime=True)
+    if current_mime not in ALLOWED_MIME_TYPES:
+        logger.error(f"unsupported file type: {current_mime}")
+        os.remove(upload_tmp_path)
+        return
+    if os.path.getsize(upload_tmp_path) > MAX_VIDEO_SIZE:
+        logger.error(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
+        os.remove(upload_tmp_path)
+        return
     try:
         if get_video_duration(upload_tmp_path) > MAX_SHORT_SECONDS:
             logger.info(f"video exceeds max short length of {MAX_SHORT_SECONDS} seconds for user {user_id}")
