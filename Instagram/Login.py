@@ -1,3 +1,4 @@
+import magic
 import tempfile
 import os
 import Instagram.schedule_video as sccc
@@ -13,7 +14,6 @@ import Drive.dep as dpp
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import authnew as au
-import magic
 from moviepy import VideoFileClip
 import Instagram.upload as uploadd
 from dotenv import load_dotenv
@@ -43,6 +43,9 @@ SCOPE = "instagram_business_basic,instagram_business_content_publish,instagram_b
 MAX_SIZE = 290 * 1024 * 1024
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm")
 IMAGE_EXTENSIONS = (".jpg", ".png","jpeg")
+IMAGE_MIME_TYPES = {"image/jpeg",}
+VIDEO_MIME_TYPES = {"video/mp4","video/quicktime",}
+ALLOWED_MIME_TYPES = IMAGE_MIME_TYPES | VIDEO_MIME_TYPES
 MAX_REEL_SECONDS = 15 * 60
 MIN_REEL_SECONDS = 3
 MAX_STORY_SECONDS = 60
@@ -107,15 +110,16 @@ def get_files_and_validate(request, media_type):
             if uploaded_file.filename == "":
                 continue
             uploaded_file.stream.seek(0, os.SEEK_END)
-            size = uploaded_file.stream.tell()
             uploaded_file.stream.seek(0)
-            if size > MAX_SIZE:
-                return fail("file exceeds max size")
             with tempfile.NamedTemporaryFile(delete=False) as tmp:
                 tmp_path = tmp.name
             tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": uploaded_file.mimetype})
             uploaded_file.save(tmp_path)
             file_size_on_disk = os.path.getsize(tmp_path)
+            if magic.from_file(tmp_path, mime=True) not in ALLOWED_MIME_TYPES :
+                logger.error(f"wrong mimetype of the file")
+                os.remove(tmp_path)
+                return
             if media_type == "reel":
                 duration = get_duration(tmp_path)
                 if REEL_SIZE < file_size_on_disk or MAX_REEL_SECONDS < duration or duration < MIN_REEL_SECONDS :
@@ -221,7 +225,13 @@ def _load_rows(tokench):
     rows = dbimp.select_rows(TABLE_NAME,select="username,account_id",filters={"id": tokench["user_id"]},)
     return {r["username"]: r for r in rows}
  
-def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, tmp_files, token):
+def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, token, request ):
+    tmp_files, is_video, duration, size, error = get_files_and_validate(request, "photo")
+    if error:
+        return 
+    if not lmmm.checkk(tokench["token"], tokench["user_id"], datetime.now(timezone.utc).isoformat(), len(usernames)):
+        cleanup_tmp([f["path"] for f in tmp_files])
+        return 
     service = None
     drive_ids = []
     try:
@@ -252,7 +262,7 @@ def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, tmp_files, t
                 logger.warning(f"access token error for {user}: {err}")
                 continue
             try:
-                post_fn(access_token, row["account_id"], media_urls)
+                post_fn(access_token, row["account_id"], media_urls,is_video,size,duration)
                 successes += 1
                 logger.info(f"{label} posted for {user}")
             except Exception:
@@ -266,7 +276,7 @@ def _run_jobs(label, usernames, rows_by_username, tokench, post_fn, tmp_files, t
         logger.exception(f"{label} job crashed")
         if service and drive_ids:
             for drive_id in drive_ids:
-                deleteFile(service, drive_ids)
+                deleteFile(service, drive_id)
 
 @app.route("/auth/login", methods=["POST"])
 @limiter.limit("10 per minute")
@@ -376,17 +386,11 @@ def story():
     publish_now, now, post_time, err = _resolve_post_time(body)
     if err:
         return jsonify({"error": err}), 400
-    tmp_files, is_video, duration, size, error = get_files_and_validate(request, "story")
-    if error:
-        return jsonify({"error": error}), 400
-    if not lmmm.checkk(tokench["token"], tokench["user_id"], now.isoformat(), len(usernames)):
-        cleanup_tmp([f["path"] for f in tmp_files])
-        return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls):
+    def post_fn(access_token, ig_user_id, media_urls,is_video,size,duration):
         uploadd.post_story(access_token=access_token,ig_user_id=ig_user_id,media_size=size[0],media_url=media_urls[0],publish=publish_now,is_video=is_video,media_duration=duration,timmmm=post_time,user_id=tokench["user_id"])
     try:
-        executor.submit(_run_jobs, "story", usernames, rows_by_username, tokench, post_fn, tmp_files, token)
+        executor.submit(_run_jobs, "story", usernames, rows_by_username, tokench, post_fn, token, request )
     except Exception:
         logger.exception(f"failed to queue the upload for photo pin for {usernames} from the user {tokench['user_id']}")
     return jsonify({"success": "added"}), 200
@@ -408,19 +412,13 @@ def photo():
     publish_now, now, post_time, err = _resolve_post_time(body)
     if err:
         return jsonify({"error": err}), 400
-    tmp_files, is_video, duration, size, error = get_files_and_validate(request, "photo")
-    if error:
-        return jsonify({"error": error}), 400
-    if not lmmm.checkk(tokench["token"], tokench["user_id"], now.isoformat(), len(usernames)):
-        cleanup_tmp([f["path"] for f in tmp_files])
-        return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls):
+    def post_fn(access_token, ig_user_id, media_urls,is_video,size,duration):
         id_post = uploadd.post_photo(access_token=access_token,ig_user_id=ig_user_id,image_url=media_urls[0],caption=caption,media_size=size[0],publish=publish_now,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if publish_now and comment and message:
             sccc.inert_workflow(id_post, message, comment)
     try:
-        executor.submit(_run_jobs, "photo", usernames, rows_by_username, tokench, post_fn, tmp_files, token)
+        executor.submit(_run_jobs, "photo", usernames, rows_by_username, tokench, post_fn, token, request )
     except Exception:
         logger.exception(f"failed to queue the upload for photo pin for {usernames} from the user {tokench['user_id']}")
     return jsonify({"success": "added"}), 200
@@ -444,19 +442,13 @@ def video():
     publish_now, now, post_time, err = _resolve_post_time(body)
     if err:
         return jsonify({"error": err}), 400
-    tmp_files, is_video, duration, size, error = get_files_and_validate(request, "reel")
-    if error:
-        return jsonify({"error": error}), 400
-    if not lmmm.checkk(tokench["token"], tokench["user_id"], now.isoformat(), len(usernames)):
-        cleanup_tmp([f["path"] for f in tmp_files])
-        return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls):
+    def post_fn(access_token, ig_user_id, media_urls,is_video,size,duration):
         id_post = uploadd.post_video(access_token=access_token,ig_user_id=ig_user_id,video_url=media_urls[0],media_size=size[0],caption=caption,publish=publish_now,as_reel=True,media_duration=duration,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if publish_now and comment and message:
             sccc.inert_workflow(id_post, message, comment)
     try:
-        executor.submit(_run_jobs, "reel", usernames, rows_by_username, tokench, post_fn, tmp_files, token)
+        executor.submit(_run_jobs, "reel", usernames, rows_by_username, tokench, post_fn, token, request )
     except Exception:
         logger.exception(f"failed to queue the upload for photo pin for {usernames} from the user {tokench['user_id']}")
     return jsonify({"success": "added"}), 200
@@ -480,19 +472,13 @@ def carousel():
     publish_now, now, post_time, err = _resolve_post_time(body)
     if err:
         return jsonify({"error": err}), 400
-    tmp_files, is_video, duration, size, error = get_files_and_validate(request, "carousel")
-    if error:
-        return jsonify({"error": error}), 400
-    if not lmmm.checkk(tokench["token"], tokench["user_id"], now.isoformat(), len(usernames)):
-        cleanup_tmp([f["path"] for f in tmp_files])
-        return jsonify({"error": "limit has been reached"}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls):
+    def post_fn(access_token, ig_user_id, media_urls,is_video,size,duration):
         id_post = uploadd.post_carousel(access_token=access_token,ig_user_id=ig_user_id,is_video=is_video,media_size=size,media_duration=duration,media_urls=media_urls,publish=publish_now,caption=caption,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if publish_now and comment and message:
             sccc.inert_workflow(id_post, message, comment)
     try:
-        executor.submit(_run_jobs, "carousel", usernames, rows_by_username, tokench, post_fn, tmp_files, token)
+        executor.submit(_run_jobs, "carousel", usernames, rows_by_username, tokench, post_fn, token, request )
     except Exception:
         logger.exception(f"failed to queue the upload for photo pin for {usernames} from the user {tokench['user_id']}")
     return jsonify({"success": "added"}), 200
