@@ -39,6 +39,7 @@ THREADS_TABLE_NAME = "threads"
 THREADS_APP_ID = os.environ.get("Threads_app_id")
 ALLOWED_MIME_TYPES = { "image" : {"image/jpeg","image/png","image/webp"}, "video" : {"video/mp4","video/quicktime",}}
 executor = ThreadPoolExecutor(max_workers=4)
+THREADS_API = "https://graph.threads.com/v1.0"
 THREADS_APP_SECRET = os.environ.get("Threads_app_secrects")
 MEDIA_EXTENSION = (".mp4", ".mov", ".avi", ".mkv", ".webm",".jpg", ".png","jpeg")
 THREADS_REDIRECT_URI = os.environ.get("THREADS_REDIRECT_URI")
@@ -213,31 +214,42 @@ def process_threads_text_posts(access_tokens, threads_user_ids, publish_now, tim
                 logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     return thread_ids
 
+def send_message(text, access_token, threads_user_id, reply_to_id=None):
+    container_params = {"media_type": "TEXT", "text": text, "access_token": access_token}
+    if reply_to_id:
+        container_params["reply_to_id"] = reply_to_id
+    container_resp = session.post(f"{THREADS_API}/{threads_user_id}/threads", params=container_params, timeout=15)
+    if container_resp.status_code != 200:
+        return {"success": False, "error": container_resp.json(), "stage": "create_container"}
+    creation_id = container_resp.json().get("id")
+    if not creation_id:     
+        return {"success": False, "error": container_resp.json(), "stage": "no_creation_id"}
+    publish_resp = session.post(f"{THREADS_API}/{threads_user_id}/threads_publish", params={"creation_id": creation_id, "access_token": access_token}, timeout=15)
+    if publish_resp.status_code != 200:
+        return {"success": False, "error": publish_resp.json(), "stage": "publish"}
+    return {"success": True, "data": publish_resp.json()}
+    
+
 def get_thread_metrics_csv(user_id: str, media_id: str, access_token: str) -> str:
     access_token = refresh_threads_tokenww(None, access_token, user_id)
-    base_url = THREADS_API_BASE
-    media_metrics = ["views", "likes", "replies", "reposts", "shares"]
-    media_resp = _call("get", f"{base_url}/{media_id}/insights", params={ "metric": ",".join(media_metrics), "access_token": access_token, }, )
+    insight_metrics = ["views", "likes", "replies", "reposts", "quotes", "shares"]
+    media_resp = _call("get", f"{THREADS_API_BASE}/{media_id}/insights", params={"metric": ",".join(insight_metrics), "access_token": access_token,},)
     if media_resp is None:
-        logger.error("unable to fetch metrics for %s", media_id)
+        logger.error("Unable to fetch metrics for %s", media_id)
         return None
-    metrics = {m: 0 for m in media_metrics}
+    metrics = {m: 0 for m in insight_metrics}
     for entry in media_resp.get("data", []):
         name = entry.get("name")
         values = entry.get("values", [])
         if name in metrics and values:
             metrics[name] = values[0].get("value", 0)
-    followers_count = 0
-    followers_resp = _call("get", f"{base_url}/{user_id}/threads_insights", params={ "metric": "followers_count", "access_token": access_token, }, )
-    for entry in (followers_resp or {}).get("data", []):
-        if entry.get("name") == "followers_count":
-            values = entry.get("values")
-            if values:
-                followers_count = values[0].get("value", 0)
-            else:  # followers_count comes back as total_value
-                followers_count = (entry.get("total_value") or {}).get("value", 0)
-    v, l, r, rp, s = (metrics["views"], metrics["likes"], metrics["replies"],metrics["reposts"], metrics["shares"])
-    return f"{media_id},{v},{l},{r},{rp},{s},{followers_count}"
+        elif name in metrics:
+            metrics[name] = (entry.get("total_value") or {}).get("value", 0)
+    info_resp = _call("get", f"{THREADS_API_BASE}/{media_id}", params={"fields": "timestamp,thumbnail_url", "access_token": access_token,},) or {}
+    timestamp = info_resp.get("timestamp", "")
+    thumbnail_url = info_resp.get("thumbnail_url", "")
+    posted = ""
+    return (f"{media_id},"f"{metrics['views']},"f"{metrics['likes']},"f"{metrics['replies']},"f"{metrics['reposts']},"f"{metrics['quotes']},"f"{metrics['shares']},"f"{timestamp},"f"{thumbnail_url},"f"{posted}")
 
 def xcccc(user_id, access_token, media_id, typee):
     now = datetime.now(timezone.utc)
