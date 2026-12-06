@@ -51,11 +51,12 @@ campaigns_content = "email,capaign_name,send_time,recieve_time,interest"
 campaigns_content1 = "phone_no,capaign_name,send_time,recieve_time,interest"
 campaigns_content2 = "media_id,views,likes,comments,saved,shares,total_interaction,profile_activity,time,follows,thumbnail,media_id,posted"
 campaigns_content4 = "media_id,views,reach,replies,shares,navigation,follows,profile_activity,hour,thumbnail,time"
+campaigns_content5 = "media_id,views,likes,replies,reposts,quotes,shares,time,thumbnail,posted"
 campaigns_content6 = "Video_ID,Published_At,Views,Likes,Comments,Shares,Watch_Time,Average_View_Duration,Impressions,Click_Through_Rate,Subscribers_Gained"
 campaigns_content7 = "Tweet_ID,Published_At,Impressions,Likes,Retweets,Replies,Bookmarks"
 campaigns_content8 = "Pin_ID,Published_At,Impressions,Saves,Clicks,Outbound_Clicks,Engagements,Follower_Gained"
 
-filesss = {"gmail": {"campains.txt": campaigns_content,},"whatsapp": {"campains.txt": campaigns_content1,},"instagram": {"postanalysis.txt": campaigns_content2,"reachanalysis.txt": campaigns_content4},"threads" : {"postanalysis.txt": campaigns_content2,},"youtube" : { "postanalysis.txt":campaigns_content6 },"x": {"postanalysis.txt":campaigns_content7 } ,"pinterst": {"postanalysis.txt":campaigns_content8}}
+filesss = {"gmail": {"campains.txt": campaigns_content,},"whatsapp": {"campains.txt": campaigns_content1,},"instagram": {"postanalysis.txt": campaigns_content2,"reachanalysis.txt": campaigns_content4},"threads" : {"postanalysis.txt": campaigns_content5,},"youtube" : { "postanalysis.txt":campaigns_content6 },"x": {"postanalysis.txt":campaigns_content7 } ,"pinterst": {"postanalysis.txt":campaigns_content8}}
 
 def extract_file_id(url):
     match = re.search(r"/d/([a-zA-Z0-9_-]+)", url)
