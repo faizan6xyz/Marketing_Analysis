@@ -1,16 +1,17 @@
-from datetime import datetime, timezone, timedelta
+import threading
+import logging
 import os
 import Instagram.schedule_video as sccc
-from flask import Flask, request, redirect, jsonify
+from flask import Flask, request, jsonify
 from itsdangerous import URLSafeTimedSerializer
 from Whatsapp.new import ( VERIFY_TOKEN, TABLE_NAME , log,  is_valid_signature,  get_user_for_phone_number_id, send_whatsapp_message )
 import database.UserDB as dbimp
-import authnew as au
 import Drive.dep as dp
 from flask_cors import CORS
 from dotenv import load_dotenv
 load_dotenv()
 BASE_URL = ""
+logger = logging.getLogger("whatapp_webhook_api")
 app = Flask(__name__)
 frontend = os.environ.get("front_end")
 CORS( app, origins=[frontend], methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],  allow_headers=["Content-Type", "Authorization","Request-ID"])
@@ -18,7 +19,22 @@ app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
 serializer = URLSafeTimedSerializer(app.secret_key)
 STATE_MAX_AGE = 600  # seconds
+_write_lock = threading.Lock()
 
+def enqueue_drive_record(user_id, platform, send_id, path="drive_data.txt"):
+    fields = [str(user_id), str(platform), str(send_id)]
+    for f in fields:
+        if "12--4hd33" in f or "\n" in f or "\r" in f:
+            logger.error(f"refusing to enqueue, bad characters in field: {f!r}")
+            return False
+    line = "12--4hd33".join(fields) + "\n"
+    try:
+        with _write_lock, open(path, "a") as fh:
+            fh.write(line)
+        return True
+    except OSError:
+        logger.exception("failed to enqueue drive record")
+        return False
 
 @app.route("/", methods=["GET"])
 def verify_webhook():
@@ -53,8 +69,6 @@ def receive_webhook_message():
             if not file or not acc:
                 log.warning(f"No campaign file/access token found for phone_number_id ({my_phone_number_id}).")
                 continue
-            timee = datetime.now(timezone.utc) + timedelta(hours=1)
-            token = au.jsonspoof(user_id=user_id, timestamp=timee) # 
             for msg in messages:
                 try:
                     sender_wa_id = msg.get("from")
@@ -74,13 +88,10 @@ def receive_webhook_message():
                                 send_whatsapp_message(PHONE_NUMBER_ID=my_phone_number_id,ACCESS_TOKEN=acc,recipient_number=sender_wa_id,message_body=reply,)
                             else:
                                 log.warning(f"No reply template found for campaign_id={campaign_id}.")
-                    ss = dp.mark_status_done(token, "Whatsapp", "campains.txt", [sender_wa_id], "recieve_time", "phone_no")
-                    log.info(f"mark_status_done result for {sender_wa_id}: {ss}")
+                    enqueue_drive_record(user_id,0,sender_wa_id)  # using the 0 for the whatsapp for comparison fast
                 except Exception as e:
                     log.exception(f"Failed processing message from {msg.get('from')}: {e}")
     return jsonify({"status": "received"}), 200
-
-
 
 if __name__ == "__main__":
     # debug=False in production — the Werkzeug debugger is an RCE risk if exposed.
