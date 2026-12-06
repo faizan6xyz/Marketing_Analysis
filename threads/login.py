@@ -78,6 +78,34 @@ def _call(method, url, **kw):
         logger.error("threads api %s %s failed: %s", method.upper(), url.split("?")[0], _safe(e))
     return None
 
+def tokenmultiple(account_ids):
+    access_tokens = []
+    if not account_ids or not isinstance(account_ids, list):
+        logger.error(f"invalid account_ids: {account_ids}")
+        return access_tokens
+    for account_id in account_ids:
+        token = None
+        try:
+            rows = dbimp.select_rows("instagram", select="access_token,token_expire", filters={"account_id": account_id}) if account_id else None
+            if not rows:
+                logger.error(f"no token found for account_id {account_id}")
+            else:
+                expire = rows[0]["token_expire"]
+                if isinstance(expire, str):
+                    expire = datetime.fromisoformat(expire.replace("Z", "+00:00"))
+                if expire.tzinfo is None:
+                    expire = expire.replace(tzinfo=timezone.utc)
+
+                if expire > datetime.now(timezone.utc) + timedelta(minutes=3):
+                    token = rows[0]["access_token"]
+                else:
+                    logger.info(f"refreshing token for account_id {account_id}")
+                    token = _refresh(rows[0]["token_expire"], rows[0]["access_token"], {"account_id": account_id})
+        except Exception:
+            logger.exception(f"failed to get token for account_id {account_id}")
+        access_tokens.append(token)
+    return access_tokens
+
 def _aware(value):
     if isinstance(value, str):
         try:
@@ -119,9 +147,6 @@ def refresh_threads_tokenww(expire, access, thread_user_id):
     if not expire or not is_iso_datetime(expire) :  # caller does not know the expiry, take it from the db
         expire = datetime.now(timezone.utc).isoformat()
     return _refresh(expire, access, {"account_id": thread_user_id})
-
-def refresh_threads_token_multiple(expires, accesses, thread_user_ids):
-    return [_refresh(expire, access, {"account_id": thread_user_id}) for expire, access, thread_user_id in zip(expires, accesses, thread_user_ids)]
 
 def parse_aware_timestamp(timestamp: str) -> datetime:
     try:
@@ -187,6 +212,9 @@ def process_threads_text_posts(access_tokens, threads_user_ids, publish_now, tim
         if Failed_one > MAX_FAILURE:
             logger.error(f"max failure for the {user_id}")
             break
+        if not access_token :
+            logger.error(f"no access token for the user {threads_user_id}")
+            continue
         if later:
             try:
                 sccc.insert_post( user_id=threads_user_id, scheduled_time=timee, access_token=access_token, typeee=f"{tpyee}_later1", text1=f"{comment},1234,+++x{message}", text2=user_id, text3=text, media_id=media_id)
@@ -228,7 +256,6 @@ def send_message(text, access_token, threads_user_id, reply_to_id=None):
     if publish_resp.status_code != 200:
         return {"success": False, "error": publish_resp.json(), "stage": "publish"}
     return {"success": True, "data": publish_resp.json()}
-    
 
 def get_thread_metrics_csv(user_id: str, media_id: str, access_token: str) -> str:
     access_token = refresh_threads_tokenww(None, access_token, user_id)

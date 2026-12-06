@@ -1,3 +1,4 @@
+import database.UserDB as dbimp
 import Instagram.upload as aaaa
 import X.login as x
 import threads.login as thhh
@@ -15,6 +16,7 @@ from datetime import datetime, timezone, timedelta
 from psycopg2 import sql
 from psycopg2.extras import execute_values
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
 from database.UserDB import pool_read, pool_write
 messagelimit = 50
 commentlimit = 15
@@ -26,6 +28,7 @@ def get_conn_write():
         yield conn
         conn.commit()
     except Exception:
+        logger.exception("write transaction failed, rolling back")
         conn.rollback()
         raise
     finally:
@@ -38,6 +41,7 @@ def get_conn_read():
         yield conn
         conn.commit()
     except Exception:
+        logger.exception("read transaction failed, rolling back")
         conn.rollback()
         raise
     finally:
@@ -49,11 +53,13 @@ def _rows_as_lists(cur, rows):    # get the fetchall result which is the list of
 
 def is_valid_iso_format(value: str) -> bool:
     if not isinstance(value, str):
+        logger.warning("time value is not a string: %r", value)
         return False
     try:
         datetime.fromisoformat(value)
         return True
     except ValueError:
+        logger.warning("time value is not valid iso format: %r", value)
         return False
 
 def _delete_by(table, column, value):
@@ -66,6 +72,8 @@ def inert_workflow(id_, message, comment):
     if len(message) < messagelimit and len(comment) < commentlimit :
         with get_conn_write() as conn, conn.cursor() as cur:
             cur.execute("INSERT INTO workflow ( id , comment , message, time) values (%s,%s,%s,%s) ", (id_, comment, message, now))
+    else:
+        logger.warning("workflow %s not inserted, message or comment too long", id_)
 
 def get_workflows(ids):
     if not ids:
@@ -77,8 +85,10 @@ def get_workflows(ids):
 
 def workflow_data_change(id_, message, comment):
     if message is None or comment is None:
+        logger.error("workflow_data_change %s called without message or comment", id_)
         raise ValueError("message and comment are required")
     if len(message) >= messagelimit or len(comment) >= commentlimit:
+        logger.error("workflow_data_change %s rejected, message or comment too long", id_)
         raise ValueError("message or comment too long")
     run_at = datetime.now(timezone.utc) + timedelta(days=10)
     query = ( "INSERT INTO workflow (id, comment, message, time) VALUES (%s, %s, %s, %s)  ON CONFLICT (id) DO UPDATE  SET message = EXCLUDED.message, comment = EXCLUDED.comment" )
@@ -100,18 +110,22 @@ def workflow_data(id_):
 
 def insert_time(user_id, container_id, scheduled_time, access_token):    # time should be give in the isoformat iniitally as argument
     if not is_valid_iso_format(scheduled_time):
+        logger.error("insert_time skipped for user %s container %s", user_id, container_id)
         return
     with get_conn_write() as conn, conn.cursor() as cur:
         cur.execute("INSERT INTO schedule (user_id, container_id, time, type , access_token) VALUES (%s, %s, %s, %s, %s)", (user_id, container_id, scheduled_time, "container", access_token))
 
 def insert_post(user_id, scheduled_time, access_token, typeee, text1, text2, text3, media_id):    # time should be give in the isoformat iniitally as argument
     if not is_valid_iso_format(scheduled_time):
+        logger.error("insert_post skipped for user %s type %s", user_id, typeee)
         return
     with get_conn_write() as conn, conn.cursor() as cur:
         cur.execute("INSERT INTO schedule (user_id, time, access_token , type , text1 , text2 , text3 ,media_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", (user_id, scheduled_time, access_token, typeee, text1, text2, text3, media_id))
 
 def insert_posts_bulk(posts):
     rows = [p for p in posts if is_valid_iso_format(p[1])]
+    if len(rows) != len(posts):
+        logger.warning("insert_posts_bulk dropped %s of %s posts with invalid time", len(posts) - len(rows), len(posts))
     if not rows:
         return
     with get_conn_write() as conn, conn.cursor() as cur:
@@ -119,12 +133,14 @@ def insert_posts_bulk(posts):
 
 def insert__story(user_id, scheduled_time, access_token, media_id, hour, typee):    # time should be give in the isoformat iniitally as argument
     if not is_valid_iso_format(scheduled_time):
+        logger.error("insert__story skipped for user %s type %s", user_id, typee)
         return
     with get_conn_write() as conn, conn.cursor() as cur:
         cur.execute("INSERT INTO schedule (user_id, time, access_token, type,media_id,hour) VALUES (%s, %s, %s, %s, %s, %s)", (user_id, scheduled_time, access_token, typee, media_id, hour))
 
 def insert__story1(user_id, scheduled_time, access_token, media_id, typee):    # time should be give in the isoformat iniitally as argument
     if not is_valid_iso_format(scheduled_time):
+        logger.error("insert__story1 skipped for user %s type %s", user_id, typee)
         return
     with get_conn_write() as conn, conn.cursor() as cur:
         cur.execute("INSERT INTO schedule (user_id, time, access_token, type,media_id) VALUES (%s, %s, %s, %s, %s)", (user_id, scheduled_time, access_token, typee, media_id))
@@ -141,6 +157,7 @@ def get_failed_one(now):
 
 def update_container_schedule(container_id, sctime):
     if not is_valid_iso_format(sctime):
+        logger.error("update_container_schedule skipped for container %s", container_id)
         return
     with get_conn_write() as conn, conn.cursor() as cur:
         cur.execute("UPDATE schedule SET time = %s WHERE container_id = %s", (sctime, container_id))
@@ -155,11 +172,12 @@ def set_taken_to(ids):
         cur.execute("UPDATE schedule SET taken = 1 WHERE id = ANY(%s)", (list(ids),))
         return cur.rowcount
 
-def reschedule_failed(row_id, minutes=30):
+def reschedule_failed(row_id, minutes=5):
     try:
         new_time = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
         with get_conn_write() as conn, conn.cursor() as cur:
             cur.execute("UPDATE schedule SET taken = 0, time = %s WHERE id = %s", (new_time, row_id))
+        logger.info("row %s rescheduled for %s minutes later", row_id, minutes)
     except Exception:
         logging.exception("could not reschedule row %s", row_id)
 
@@ -179,34 +197,73 @@ if __name__ == "__main__":
         for row_id, container_id, access_tok, username_id, typess, media_id, hourss, text1, text2, text3 in due:
             try:
                 if typess == "container":
-                    access_token = aaaa.access_tokenvali(username_id,None)
+                    rows = dbimp.select_rows("instagram", select="access_token,token_expire" ,filters={"account_id": username_id})
+                    if not rows :
+                        logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
+                        continue
+                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                        access_token = rows[0]["access_token"]
+                    else :
+                        access_token = aaaa.access_tokenvali(username_id,None)
                     aaaa.publish_container(user_id=username_id, access_token=access_tok, creation_id=container_id)
                 elif typess == "Story_later":
                     user_id = access_tok
-                    access_token = aaaa.access_tokenvali(username_id,None)
+                    rows = dbimp.select_rows("instagram", select="access_token,token_expire" ,filters={"account_id": username_id})
+                    if not rows :
+                        logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
+                        continue
+                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                        access_token = rows[0]["access_token"]
+                    else :
+                        access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
+                        logger.error("row %s (%s) no valid access token for account %s", row_id, typess, username_id)
                         reschedule_failed(row_id)
                         continue
                     aaaa.post_story(now,user_id, access_token, username_id, 0, media_id, text1, True, text2)
                 elif typess == "Photo_later":
                     comment, message , user_id = access_tok.split(",1234,+++x")
-                    access_token = aaaa.access_tokenvali(username_id,None)
+                    rows = dbimp.select_rows("instagram", select="access_token,token_expire" ,filters={"account_id": username_id})
+                    if not rows :
+                        logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
+                        continue
+                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                        access_token = rows[0]["access_token"]
+                    else :
+                        access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
+                        logger.error("row %s (%s) no valid access token for account %s", row_id, typess, username_id)
                         reschedule_failed(row_id)
                         continue
                     aaaa.post_photo(now, user_id, access_token, username_id, media_id, text3, 0, True ,comment , message)
                 elif typess in ("Reel_later", "Video_later"):
                     comment, message , user_id = access_tok.split(",1234,+++x")
-                    access_token = aaaa.access_tokenvali(username_id,None)
+                    rows = dbimp.select_rows("instagram", select="access_token,token_expire" ,filters={"account_id": username_id})
+                    if not rows :
+                        logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
+                        continue
+                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                        access_token = rows[0]["access_token"]
+                    else :
+                        access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
+                        logger.error("row %s (%s) no valid access token for account %s", row_id, typess, username_id)
                         reschedule_failed(row_id)
                         continue
                     cover_url, media_duration = text2.rsplit(",", 1)
                     aaaa.post_video(now , user_id, access_token, username_id, media_id, 0, text3, text1, cover_url, True, media_duration,comment , message)
                 elif typess == "Carousel_later":
                     comment, message , user_id = access_tok.split(",1234,+++x")
-                    access_token = aaaa.access_tokenvali(username_id,None)
+                    rows = dbimp.select_rows("instagram", select="access_token,token_expire" ,filters={"account_id": username_id})
+                    if not rows :
+                        logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
+                        continue
+                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                        access_token = rows[0]["access_token"]
+                    else :
+                        access_token = aaaa.access_tokenvali(username_id,None)
                     if not access_token:
+                        logger.error("row %s (%s) no valid access token for account %s", row_id, typess, username_id)
                         reschedule_failed(row_id)
                         continue
                     combi = json.loads(text2)
@@ -219,27 +276,22 @@ if __name__ == "__main__":
                     media_duration = combi[lengthof:]
                     aaaa.post_carousel(now, user_id, access_token, username_id, media_size, media_duration, media_id, text1, text3, True,comment , message)
                 elif typess == "container1":
-                    expire = datetime.now(timezone.utc).isoformat()
-                    access_token = thhh.refresh_threads_tokenww(expire, access_tok, username_id)
+                    access_token = thhh.tokenmultiple( username_id)
                     thhh.publish_threads_container_sc(user_id=username_id, access_token=access_tok, creation_id=container_id)
                 elif typess == "carousal_later1":
-                    expire = datetime.now(timezone.utc).isoformat()
-                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
+                    access_token = thhh.tokenmultiple( username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_carousel(access_token, username_id, media_id, text3, True, now, comment, message, text2)
                 elif typess == "photo_later1":
-                    expire = datetime.now(timezone.utc).isoformat()
-                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
+                    access_token = thhh.tokenmultiple( username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "photo", image_url=media_id)
                 elif typess == "text_later1":
-                    expire = datetime.now(timezone.utc).isoformat()
-                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
+                    access_token = thhh.tokenmultiple( username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "text")
                 elif typess == "video_later1":
-                    expire = datetime.now(timezone.utc).isoformat()
-                    access_token = thhh.refresh_threads_token_multiple(expire, access_tok, username_id)
+                    access_token = thhh.tokenmultiple( username_id)
                     comment, message = text1.split(",1234,+++x")
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "video", video_url=media_id)
                 elif typess == "story":
@@ -279,8 +331,9 @@ if __name__ == "__main__":
                     reschedule_failed(row_id)
                     continue
                 delete_by_id(row_id)
+                logger.info("row %s (%s) processed and deleted for account %s", row_id, typess, username_id)
             except Exception:
-                logging.exception("row %s (%s) failed, will be retried after 30 min", row_id, typess)
+                logging.exception("row %s (%s) for account %s failed, will be retried after 5 min", row_id, typess, username_id)
                 reschedule_failed(row_id)
         try:
             rows = workflow_10_days(now)
