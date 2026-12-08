@@ -87,67 +87,72 @@ def cleanup_tmp(paths):
             logger.warning(f"could not remove temp file {path}")
 
 def get_files_and_validate(request, media_type):
-    uploaded_files = request.files.getlist("file")
-    if not uploaded_files or all(f.filename == "" for f in uploaded_files):
-        return None, None,None,None,"at least one file required (form-data field: file)"
+    def err(message):
+        return None, None, None, None, message
+    uploaded_files = [f for f in request.files.getlist("file") if f.filename]
+    if not uploaded_files:
+        return err("at least one file required (form-data field: file)")
     if media_type in ("reel", "photo", "story") and len(uploaded_files) > 1:
-        return None, None,None,None,f"{media_type} allows only 1 file"
-    if media_type == "carousel" and len(uploaded_files) > 10:
-        return None, None,None,None,"carousel allows max 10 files"
+        return err(f"{media_type} allows only 1 file")
+    if media_type == "carousel" and not (2 <= len(uploaded_files) <= 10):
+        return err("carousel requires 2 to 10 files")
+    tmp_files, durations, sizes, is_video = [], [], [], []
     total_size = 0
-    tmp_files = []
-    durations = []
-    sizes = []
-    is_video = []
     def fail(message):
         cleanup_tmp([f["path"] for f in tmp_files])
         logger.warning(f"{media_type} validation failed: {message}")
-        return None, None, None, None, message
+        return err(message)
     try:
-        for uploaded_file in uploaded_files:
-            if uploaded_file.filename == "":
-                continue
-            uploaded_file.stream.seek(0, os.SEEK_END)
-            uploaded_file.stream.seek(0)
-            with tempfile.NamedTemporaryFile(delete=False) as tmp:
-                tmp_path = tmp.name
-            tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": uploaded_file.mimetype})
-            uploaded_file.save(tmp_path)
-            file_size_on_disk = os.path.getsize(tmp_path)
-            if magic.from_file(tmp_path, mime=True) not in ALLOWED_MIME_TYPES[media_type] :
-                logger.error(f"wrong mimetype of the file")
-                return fail("reel failed size/duration validation")
-            if media_type == "reel":
-                duration = get_duration(tmp_path)
-                if REEL_SIZE < file_size_on_disk or MAX_REEL_SECONDS < duration or duration < MIN_REEL_SECONDS :
-                    return fail("reel failed size/duration validation")
-                durations.append(duration)
-                sizes.append(file_size_on_disk)
-            elif media_type == "story":
-                if is_video_file(uploaded_file.filename):
-                    duration = get_duration(tmp_path)
-                    if STORY_SIZE < file_size_on_disk or MAX_STORY_SECONDS < duration or MIN_STORY_SECONDS > duration:
-                        return fail("story failed size/duration validation")
-                    durations.append(duration)
-                    is_video.append(True)
-                sizes.append(file_size_on_disk)
-            elif media_type == "photo":
-                if PHOTO_SIZE < file_size_on_disk:
-                    return fail("photo failed size validation")
-                sizes.append(file_size_on_disk)
-            elif media_type == "carousel":
-                if PHOTO_SIZE < file_size_on_disk:
-                    return fail("carousel item exceeds max size")
-                if is_video_file(uploaded_file.filename):
-                    duration = get_duration(tmp_path)
-                    if MAX_CROUSAL_SECONDS < duration:
-                        return fail("carousel video exceeds max duration")
-                    durations.append(duration)
-                    is_video.append(True)
-                sizes.append(file_size_on_disk)
-            total_size += file_size_on_disk
+        for uf in uploaded_files:
+            uf.stream.seek(0, os.SEEK_END)
+            size = uf.stream.tell()
+            uf.stream.seek(0)
+            head = uf.stream.read(8192)
+            uf.stream.seek(0)
+            mime = magic.from_buffer(head, mime=True)
+            if mime not in ALLOWED_MIME_TYPES[media_type]:
+                return fail(f"unsupported file type: {mime}")
+            video = mime.startswith("video/")
+            total_size += size
             if total_size > MAX_SIZE:
                 return fail("total upload size exceeds limit")
+            suffix = os.path.splitext(uf.filename)[1].lower()
+            if suffix not in IMAGE_EXTENSIONS and suffix not in VIDEO_EXTENSIONS:
+                return fail("invalid extension")
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp_path = tmp.name
+            tmp_files.append({"path": tmp_path, "filename": uf.filename, "mimetype": mime})
+            uf.save(tmp_path)
+            duration = None
+            if video:
+                try:
+                    duration = get_duration(tmp_path)
+                except Exception:
+                    logger.exception("get_duration failed")
+                    return fail("could not read video duration")
+            if media_type == "reel":
+                if not video:
+                    return fail("reel must be a video")
+                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS):
+                    return fail("reel failed size/duration validation")
+            elif media_type == "story":
+                if video:
+                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS):
+                        return fail("story failed size/duration validation")
+                elif size > PHOTO_SIZE:
+                    return fail("story photo exceeds max size")
+            elif media_type == "photo":
+                if size > PHOTO_SIZE:
+                    return fail("photo failed size validation")
+            elif media_type == "carousel":
+                limit = REEL_SIZE if video else PHOTO_SIZE
+                if size > limit:
+                    return fail("carousel item exceeds max size")
+                if video and duration > MAX_CROUSAL_SECONDS:
+                    return fail("carousel video exceeds max duration")
+            sizes.append(size)
+            durations.append(duration)  # None for images
+            is_video.append(video)
         logger.info(f"{media_type} validated: {len(tmp_files)} file(s), {total_size} bytes")
         return tmp_files, is_video, durations, sizes, None
     except Exception:
