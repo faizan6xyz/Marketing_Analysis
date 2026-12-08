@@ -21,6 +21,7 @@ import Whatsapp.new as whatt
 load_dotenv()
 # common mime types that can be send in the whatsapp and the gmail 
 SHARED_MIME_TYPES = {"application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-powerpoint","application/vnd.openxmlformats-officedocument.presentationml.presentation","text/plain","image/jpeg","image/png", "audio/aac","audio/amr","audio/mpeg","audio/mp4","audio/ogg", "video/mp4","video/3gpp",}
+SHARED_EXTENSIONS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".jpg", ".jpeg", ".png", ".aac", ".amr", ".mp3", ".m4a", ".ogg", ".opus", ".mp4", ".3gp"}
 MAX_MEDIA_ITEMS = 3
 MAX_TARGETS = 200
 MAX_SIZE_BYTES = {"document": 25 * 1024 * 1024 ,"image": 5 * 1024 * 1024 ,"audio": 16 * 1024 * 1024 ,"video": 16 * 1024 * 1024 ,}
@@ -141,24 +142,31 @@ def _save_uploads(saved_paths):
         raise BadRequest(f"too many media files (max {MAX_MEDIA_ITEMS})")
     media, failed = [], []
     for f in files:
-        f.stream.seek(0, os.SEEK_END) # moves the file pointer to a particular position. os.SEEK_SET(0) means Beginning of file  , os.SEEK_CUR(1) means Current position  , os.SEEK_END(2) means End of file
+        f.stream.seek(0, os.SEEK_END)
         size = f.stream.tell()
         f.stream.seek(0)
-        mime =  magic.from_buffer(f, mime=True)  
-        if not mime or not is_shareable(mime , size):
-            logger.error(f"failed to use the file because mimetype is not allowed ")
+        mime = magic.from_buffer(f.stream.read(8192), mime=True)
+        f.stream.seek(0)
+        if not mime or not is_shareable(mime, size):
+            logger.warning(f"rejected {f.filename!r}: mime={mime}, size={size}")
+            failed.append({"filename": f.filename, "error": "unsupported file type or size"})
+            continue
+        suffix = os.path.splitext(f.filename)[1].lower()
+        if suffix not in SHARED_EXTENSIONS:
+            failed.append({"filename": f.filename, "error": "invalid extension"})
             continue
         try:
-            suffix = os.path.splitext(f.filename)[1]
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                saved_paths.append(tmp.name)
+                tmp_path = tmp.name
+                saved_paths.append(tmp_path)  # tracked before writing, so cleanup always sees it
                 f.save(tmp)
-        except Exception as e:
-            failed.append({"filename": f.filename, "error": str(e)})
+        except Exception:
+            logger.exception(f"failed to save {f.filename!r}")
+            failed.append({"filename": f.filename, "error": "could not save file"})
             continue
-        media.append({ "path": tmp.name,"filename": f.filename,"mime_type": mime,"type": media_category(mime),})
+        media.append({"path": tmp_path,"filename": f.filename,"mime_type": mime,"type": media_category(mime), })
     if not media and failed:
-        raise BadRequest("all file uploads failed", failed=failed)
+        raise BadRequest("all file uploads failed")  # see note on `failed=` below
     return media, failed
 
 def _send_gmail(service, targets, names, subject, body, media):
