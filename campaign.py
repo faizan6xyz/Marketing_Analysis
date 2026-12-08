@@ -1,3 +1,4 @@
+import magic
 import json
 import logging
 import os
@@ -18,9 +19,11 @@ import Instagram.schedule_video as sccc
 import limit as lmmm
 import Whatsapp.new as whatt
 load_dotenv()
+# common mime types that can be send in the whatsapp and the gmail 
+SHARED_MIME_TYPES = {"application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-powerpoint","application/vnd.openxmlformats-officedocument.presentationml.presentation","text/plain","image/jpeg","image/png", "audio/aac","audio/amr","audio/mpeg","audio/mp4","audio/ogg", "video/mp4","video/3gpp",}
 MAX_MEDIA_ITEMS = 3
-MAX_FILE_SIZE = 10 * 1024 * 1024
-MAX_TARGETS = 2000
+MAX_TARGETS = 200
+MAX_SIZE_BYTES = {"document": 25 * 1024 * 1024 ,"image": 5 * 1024 * 1024 ,"audio": 16 * 1024 * 1024 ,"video": 16 * 1024 * 1024 ,}
 MIN_LEAD = timedelta(seconds=180)
 MAX_LEAD = timedelta(hours=72)
 PLATFORMS = ("gmail", "whatsapp")
@@ -29,7 +32,7 @@ WA_ID_RE = re.compile(r"^\d{10,15}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
-app.config["MAX_CONTENT_LENGTH"] = MAX_MEDIA_ITEMS * MAX_FILE_SIZE + 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 62 * 1024 * 1024
 app.url_map.strict_slashes = False  # avoids slash redirects on preflight
 frontend = os.environ.get("front_end")
 if not frontend:
@@ -48,14 +51,6 @@ class BadRequest(Exception):
 def _handle_bad_request(e):
     return jsonify({"error": e.message, **e.extra}), e.status
 
-def guess_media_type(mime_type):
-    if not mime_type:
-        return None
-    for prefix in ("image", "video", "audio"):
-        if mime_type.startswith(prefix + "/"):
-            return prefix
-    return "document"
-
 def parse_datetime(value, require_tz=True):
     if not value or not isinstance(value, str):
         return None
@@ -66,6 +61,18 @@ def parse_datetime(value, require_tz=True):
     if require_tz and dt.tzinfo is None:
         return None
     return dt
+
+def media_category(mime: str) -> str:
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("video/"):
+        return "video"
+    return "document"
+
+def is_shareable(mime: str, size_bytes: int) -> bool:
+    return (mime in SHARED_MIME_TYPES and size_bytes <= MAX_SIZE_BYTES[media_category(mime)] )
 
 def parse_json_list(value):
     if isinstance(value, str):
@@ -134,11 +141,12 @@ def _save_uploads(saved_paths):
         raise BadRequest(f"too many media files (max {MAX_MEDIA_ITEMS})")
     media, failed = [], []
     for f in files:
-        f.stream.seek(0, os.SEEK_END)
+        f.stream.seek(0, os.SEEK_END) # moves the file pointer to a particular position. os.SEEK_SET(0) means Beginning of file  , os.SEEK_CUR(1) means Current position  , os.SEEK_END(2) means End of file
         size = f.stream.tell()
         f.stream.seek(0)
-        if size > MAX_FILE_SIZE:
-            failed.append({"filename": f.filename, "error": f"file exceeds max size of {MAX_FILE_SIZE} bytes"})
+        mime =  magic.from_buffer(f, mime=True)  
+        if not mime or not is_shareable(mime , size):
+            logger.error(f"failed to use the file because mimetype is not allowed ")
             continue
         try:
             suffix = os.path.splitext(f.filename)[1]
@@ -148,7 +156,7 @@ def _save_uploads(saved_paths):
         except Exception as e:
             failed.append({"filename": f.filename, "error": str(e)})
             continue
-        media.append({ "path": tmp.name,"filename": f.filename,"mime_type": f.mimetype,"type": guess_media_type(f.mimetype),})
+        media.append({ "path": tmp.name,"filename": f.filename,"mime_type": mime,"type": media_category(mime),})
     if not media and failed:
         raise BadRequest("all file uploads failed", failed=failed)
     return media, failed
@@ -198,8 +206,8 @@ def _download_attachments(service, file_ids, paths):
     media = []
     for fid in file_ids:
         path, mimetype, name = dpp.download_drive_file_to_temp(service, fid)
-        paths.append(path)
-        media.append({"path": path, "filename": name, "type": guess_media_type(mimetype)})
+        paths.append(path)  
+        media.append({"path": path, "filename": name, "type": media_category(mimetype) })
     return media
 
 def _scheduled_payload(text1, text3, file_id):
@@ -238,7 +246,7 @@ def upload_latewhat(account_id, text1, text2, text3, file_id, reply="", subject=
     if not rows:
         return False
     row = rows[0]
-    token = _ensure_wa_token(row, lambda: whatt.refresh_token_web(account_id, row["access_token"]))
+    token = _ensure_wa_token(row, lambda: whatt.refresh_token_web(account_id, row["access_token"])) 
     if not token:
         return False
     paths = []
