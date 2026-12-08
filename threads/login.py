@@ -619,7 +619,18 @@ def post_text(request, publish_now, comment, message, tokench, timee, typepost):
             return
         uploaded_file = files[0]
         uploaded_file.stream.seek(0, os.SEEK_END)
+        size = uploaded_file.stream.tell()
         uploaded_file.stream.seek(0)
+        head = uploaded_file.stream.read(2048)
+        uploaded_file.stream.seek(0)
+        mime = magic.from_buffer(head, mime=True)
+        max_size = MAX_VIDEO_SIZE if typepost == "video" else MAX_IMAGE_SIZE
+        if size > max_size:
+            logger.error(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
+            return
+        if mime not in ALLOWED_MIME_TYPES[typepost]:
+            logger.error(f"unsupported file type: {mime}")
+            return
         try:
             suffix = os.path.splitext(uploaded_file.filename)[1].lower() or ".mp4"
             try:
@@ -631,17 +642,8 @@ def post_text(request, publish_now, comment, message, tokench, timee, typepost):
                 logger.error("failed to process uploaded file")
                 os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
                 return 
-            if os.path.getsize(upload_tmp_path) > MAX_FILE_SIZE:
-                logger.error(f"file exceeds max size of {MAX_FILE_SIZE} bytes")
-                os.remove(upload_tmp_path)
-                return
-            current_mime = magic.from_file(upload_tmp_path, mime=True)
-            if current_mime not in ALLOWED_MIME_TYPES[typepost]:
-                logger.error(f"unsupported file type: {current_mime}")
-                os.remove(upload_tmp_path)
-                return 
             service = dpp.get_drive_service(user_id)
-            created_file, err = dpp.upload_path_to_drive(service,upload_tmp_path,os.path.basename(upload_tmp_path),current_mime,)
+            created_file, err = dpp.upload_path_to_drive(service,upload_tmp_path,os.path.basename(upload_tmp_path),mime,)
             if err or not created_file:
                 logger.error("unable to upload the file to drive for user %s: %s", user_id, err)
                 logger.error("media upload failed")

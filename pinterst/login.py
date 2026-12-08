@@ -440,29 +440,29 @@ def _finish(results, publish_now, access_tokens, kind, user_id=None):
                 logger.exception(f"pin_query scheduling failed for {res['account']}")
 
 def upload_pin_job(kind, access_tokens, title, description, board_id, publish_now, timee, user_id, account_ids,mime_prefix, suffix_default, size_limit, check_video):
-    files = request.files.getlist("file")
-    if not files:
+    files = request.files.get("file")
+    if not files or files.filename == "":
         logger.error(f"a {mime_prefix} file is required")
-        return
-    if len(files) > 1:
-        logger.error(f"only one {mime_prefix} allowed per pin")
         return
     f = files[0]
     tmp_path = None
+    files.stream.seek(0, os.SEEK_END)
+    size = files.stream.tell()
+    files.stream.seek(0)
+    head = files.stream.read(2048)
+    files.stream.seek(0)
+    mime = magic.from_buffer(head, mime=True)
+    if mime not in ALLOWED_MIME_TYPES[kind]:
+        logger.error(f"unsupported file type: {mime}")
+        return 
+    if size > size_limit:
+        logger.error(f"unsupported file type: {mime}")
+        return 
     try:
         suffix = os.path.splitext(f.filename or "")[1] or suffix_default
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp_path = tmp.name
             f.save(tmp_path)
-        if os.path.getsize(tmp_path) > size_limit:
-            _remove_quietly(tmp_path)
-            logger.error(f"{mime_prefix} exceeds max size")
-            return
-        current_mime = magic.from_file(tmp_path, mime=True)
-        if current_mime not in ALLOWED_MIME_TYPES[kind]:
-            logger.error(f"unsupported file type: {current_mime}")
-            _remove_quietly(tmp_path)
-            return 
         if check_video:
             try:
                 video_length = get_video_duration(tmp_path)

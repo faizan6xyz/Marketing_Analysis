@@ -107,7 +107,7 @@ def get_files_and_validate(request, media_type):
             uf.stream.seek(0, os.SEEK_END)
             size = uf.stream.tell()
             uf.stream.seek(0)
-            head = uf.stream.read(8192)
+            head = uf.stream.read(2048)
             uf.stream.seek(0)
             mime = magic.from_buffer(head, mime=True)
             if mime not in ALLOWED_MIME_TYPES[media_type]:

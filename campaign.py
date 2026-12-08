@@ -145,7 +145,7 @@ def _save_uploads(saved_paths):
         f.stream.seek(0, os.SEEK_END)
         size = f.stream.tell()
         f.stream.seek(0)
-        mime = magic.from_buffer(f.stream.read(8192), mime=True)
+        mime = magic.from_buffer(f.stream.read(2048), mime=True)
         f.stream.seek(0)
         if not mime or not is_shareable(mime, size):
             logger.warning(f"rejected {f.filename!r}: mime={mime}, size={size}")

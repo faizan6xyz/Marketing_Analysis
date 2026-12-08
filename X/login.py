@@ -400,38 +400,44 @@ def cleanup_tmp(paths):
         except OSError:
             logger.warning(f"could not remove temp file {path}")
 
-def save_files(uploaded_files,media_type):
+def save_files(uploaded_files, media_type):
     if not uploaded_files or all(f.filename == "" for f in uploaded_files):
-        return None
-    if media_type == "video" and len(uploaded_files) > 1 :
-        return None
-    if media_type == "photo" and  len(uploaded_files) > 4 :
-        return None
+        return None, "no files uploaded"
+    if media_type == "video" and len(uploaded_files) > 1:
+        return None, "only one video allowed"
+    if media_type == "photo" and len(uploaded_files) > 4:
+        return None, "maximum 4 photos allowed"
     tmp_files = []
     saved = []
+    size_limit = VIDEO_SIZE if media_type == "video" else IMAGE_SIZE
     def fail(message):
         cleanup_tmp([f["path"] for f in tmp_files])
         logger.warning(f"{media_type} validation failed: {message}")
-        return None, None, None, None, message
+        return None, message
     try:
         for uploaded_file in uploaded_files:
             if uploaded_file.filename == "":
                 continue
             uploaded_file.stream.seek(0, os.SEEK_END)
+            size = uploaded_file.stream.tell()
             uploaded_file.stream.seek(0)
+            head = uploaded_file.stream.read(2048)
+            uploaded_file.stream.seek(0)
+            mime = magic.from_buffer(head, mime=True)
+            if mime not in ALLOWED_MIME_TYPES[media_type]:
+                return fail(f"invalid file type: {mime}")
+            if size > size_limit:
+                return fail("file exceeds size limit")
             with tempfile.NamedTemporaryFile(delete=False) as tmp:
                 tmp_path = tmp.name
-            tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": uploaded_file.mimetype})
+            tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": mime})
             uploaded_file.save(tmp_path)
-            current_mime = magic.from_file(tmp_path, mime=True)
-            if current_mime not in ALLOWED_MIME_TYPES[media_type] :
-                logger.error(f"wrong mimetype of the file")
-                return fail("reel failed size/duration validation")
-            saved.append((tmp.name, current_mime))
+            saved.append((tmp_path, mime))
+        return saved, None
     except Exception:
-            cleanup_tmp([f["path"] for f in tmp_files])
-            logger.exception(f"{media_type} validation crashed")
-            raise
+        cleanup_tmp([f["path"] for f in tmp_files])
+        logger.exception(f"{media_type} validation crashed")
+        raise
 
 def remove_files(files):
     for tmp_path, mimetype in files:
@@ -523,9 +529,9 @@ def post_to_x_photo():
     return jsonify({"success": "added"}), 200
 
 def tweet_photo(tokench, publish_now, access_token,account_id, timee, text, analytic_bool, request):
-    files = save_files(request.files.getlist("file"),"image")  
+    files , error = save_files(request.files.getlist("file"),"image")  
     try:
-        if not files:
+        if not error:
             logger.error(f"no files in the request to post in {account_id}")
             return
         non_images = [p for p, m in files if not (m or "").startswith("image/")]
@@ -606,9 +612,9 @@ def post_to_x_video():
     return jsonify({"success": "added"}), 200
 
 def upload_video_job(publish_now,tokench,text,analytic_bool,timee,access_token,account_id,request):
-    files = save_files(request.files.getlist("file"),"video")  
+    files , error = save_files(request.files.getlist("file"),"video")  
     try:
-        if not files:
+        if not error:
             logger.error(f"no video to post for {account_id}")
             return
         tmp_path, mimetype = files[0]

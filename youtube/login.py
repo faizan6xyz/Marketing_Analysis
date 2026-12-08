@@ -33,7 +33,7 @@ BASE_URL = os.environ.get("BASE_URL")
 STATE_MAX_AGE = 600  
 MAX_VIDEO_SIZE = 50 * 1024 * 1024  
 RESUMABLE_UPLOAD_MAX_RETRIES = 3
-ALLOWED_MIME_TYPES = {    "video/mp4", "video/quicktime", "video/webm", "video/x-msvideo", "video/x-ms-wmv", "video/mpeg", "video/3gpp", "video/x-flv", "video/ogg"}
+ALLOWED_MIME_TYPES = { "video/mp4", "video/quicktime", "video/webm", "video/x-msvideo", "video/x-ms-wmv", "video/mpeg", "video/3gpp", "video/x-flv", "video/ogg"}
 MAX_SHORT_SECONDS = 180
 MAX_FAILURE = 3
 RETRIABLE_STATUS_CODES = (500, 502, 503, 504)
@@ -44,7 +44,7 @@ os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("drive_api")
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 51 * 1024 * 1024   
+app.config["MAX_CONTENT_LENGTH"] = 52 * 1024 * 1024   
 executor = ThreadPoolExecutor(max_workers=2)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 Clientid = os.environ.get("client_id")
@@ -402,9 +402,6 @@ def upload():
     publish = data.get("publish", "true")
     timee_raw = data.get("time")
     publish_now = str(publish).strip().lower() == "true"
-    all_files = [f for _, f in request.files.items(multi=True)]
-    if len(all_files) != 1:
-        return jsonify({"error": "exactly one file is allowed per upload (form-data field: file)"}), 400
     accounts = data.getlist("account_id")
     if not accounts :
             return jsonify({"error": "accounts must be a there"}), 400
@@ -429,7 +426,7 @@ def upload():
     description = data.get("description") or ""
     tags = [t.strip() for t in (data.get("tags") or "").split(",") if t.strip()]
     try:
-        executor.submit(upload_short_job,request.files.get("file") , caption, description, tags, accounts, token, user_id, publish_now, timee)
+        executor.submit(upload_short_job,request, caption, description, tags, accounts, token, user_id, publish_now, timee)
     except Exception:
         logger.exception(f"failed to queue the upload for shorts for {accounts} from the user {user_id}")
     return jsonify({"status":True}), 200
@@ -440,7 +437,17 @@ def upload_short_job(request , caption, description, tags, accounts, token, user
         logger.error("file required (form-data field: file)")
         return
     uploaded_file.stream.seek(0, os.SEEK_END)
+    size = uploaded_file.stream.tell()
     uploaded_file.stream.seek(0)
+    head = uploaded_file.stream.read(2048)
+    uploaded_file.stream.seek(0)
+    mime = magic.from_buffer(head, mime=True)
+    if size > MAX_VIDEO_SIZE:
+        logger.error(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
+        return
+    if mime not in ALLOWED_MIME_TYPES:
+        logger.error(f"unsupported file type: {mime}")
+        return
     try:
         suffix = os.path.splitext(uploaded_file.filename)[1] or ".mp4"
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -450,15 +457,6 @@ def upload_short_job(request , caption, description, tags, accounts, token, user
         logger.error(f"failed to save the tempfile for the user {user_id}")
         os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
         return 
-    current_mime = magic.from_file(upload_tmp_path, mime=True)
-    if current_mime not in ALLOWED_MIME_TYPES:
-        logger.error(f"unsupported file type: {current_mime}")
-        os.remove(upload_tmp_path)
-        return
-    if os.path.getsize(upload_tmp_path) > MAX_VIDEO_SIZE:
-        logger.error(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
-        os.remove(upload_tmp_path)
-        return
     try:
         if get_video_duration(upload_tmp_path) > MAX_SHORT_SECONDS:
             logger.info(f"video exceeds max short length of {MAX_SHORT_SECONDS} seconds for user {user_id}")
