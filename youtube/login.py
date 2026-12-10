@@ -1,3 +1,5 @@
+import subprocess
+import uuid
 import os
 import limit as lmmm
 import json
@@ -38,6 +40,9 @@ MAX_SHORT_SECONDS = 180
 MAX_FAILURE = 3
 RETRIABLE_STATUS_CODES = (500, 502, 503, 504)
 MAX_UPLOAD_WORKERS = 4
+MEDIA_DIR = "/media"
+FFMPEG_THREADS = 2
+NICE_LEVEL = "10"
 YOUTUBE_API_KEY = os.getenv("Youtube_api_key")
 YOUTUBE_DATA_URL = "https://www.googleapis.com/youtube/v3"
 os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
@@ -430,6 +435,36 @@ def upload():
     except Exception:
         logger.exception(f"failed to queue the upload for shorts for {accounts} from the user {user_id}")
     return jsonify({"status":True}), 200
+
+def process_video(tmp_path):
+    probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
+    if probe.returncode != 0:
+        raise ValueError("not a valid video file")
+    info = json.loads(probe.stdout)
+    streams = info.get("streams") or []
+    if not streams:
+        raise ValueError("no video stream found")
+    try:
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0
+    if duration <= 0 or duration > MAX_SHORT_SECONDS:
+        raise ValueError(f"video duration must be under {MAX_SHORT_SECONDS} seconds")
+    out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
+    cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(MAX_SHORT_SECONDS), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        remove_files(out_path)
+        raise ValueError("video processing timed out")
+    if result.returncode != 0:
+        remove_files(out_path)
+        raise ValueError("video processing failed")
+    return out_path
+
+def remove_files(tmp_path):
+    if tmp_path and os.path.exists(tmp_path):
+        os.remove(tmp_path)
     
 def upload_short_job(request , caption, description, tags, accounts, token, user_id, publish_now, timee):
     uploaded_file = request.files.get("file")
