@@ -1,3 +1,4 @@
+import uuid
 import media_proces as media
 import os
 import limit as lmmm
@@ -41,14 +42,14 @@ MAX_UPLOAD_WORKERS = 4
 MEDIA_DIR = "/media"
 FFMPEG_THREADS = 2
 NICE_LEVEL = "10"
+CACHE_TTL = 300
 YOUTUBE_API_KEY = os.getenv("Youtube_api_key")
 YOUTUBE_DATA_URL = "https://www.googleapis.com/youtube/v3"
-os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("drive_api")
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 52 * 1024 * 1024   
-executor = ThreadPoolExecutor(max_workers=2)
+executor = ThreadPoolExecutor(max_workers=MAX_UPLOAD_WORKERS)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 Clientid = os.environ.get("client_id")
 Clientsec = os.environ.get("client_secrect")
@@ -61,6 +62,9 @@ TABLE_NAME = "youtube"
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 serializer = URLSafeTimedSerializer(app.secret_key)
 session = requests.Session()    
+
+def _err(message, code, **extra):
+    return jsonify({"status": False, "error": message, **extra}), code
 
 def _to_aware_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
@@ -76,6 +80,12 @@ def _iso_to_aware_utc(iso_str: str | None) -> datetime | None:
     if not iso_str:
         return None
     return _to_aware_utc(datetime.fromisoformat(iso_str))
+
+def _set_job_state(job_id, payload):
+    try:
+        dbimp.cache.set(job_id, json.dumps(payload), ex=CACHE_TTL)
+    except Exception:
+        logger.exception(f"unable to set the job state for {job_id}")
 
 def build_flow():
     return Flow.from_client_config({"web": { "client_id": Clientid, "client_secret": Clientsec, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token",   "redirect_uris": [f"{BASE_URL}/youtube/auth/callback"],}}, scopes=YOUTUBE_SCOPES, redirect_uri=f"{BASE_URL}/youtube/auth/callback",autogenerate_code_verifier=True)
@@ -119,22 +129,6 @@ def shorts_query(user_id, access_token, media_id, typee):
     for i in range(7):
         timesss = (datetime.now(timezone.utc) + timedelta(days=i)).isoformat()
         sccc.insert__story1(user_id, timesss, access_token, media_id, typee) 
-
-def get_valid_access_token(channel_id, token, client_id, client_secret, refresh_token, access_token, expires_at_iso=None):
-    now = datetime.now(timezone.utc)
-    expiry = _iso_to_aware_utc(expires_at_iso)
-    if access_token and expiry and now < expiry - timedelta(seconds=60):
-        return access_token
-    resp = session.post( "https://oauth2.googleapis.com/token", data={ "client_id": client_id, "client_secret": client_secret, "refresh_token": refresh_token, "grant_type": "refresh_token", }, timeout=10,     )
-    resp.raise_for_status()
-    token_data = resp.json()
-    new_access_token = token_data["access_token"]
-    new_expiry_iso = (now + timedelta(seconds=token_data.get("expires_in", 3600))).isoformat()
-    try:
-        dbimp.update_rows( TABLE_NAME, {"access_token": new_access_token, "token_expire": new_expiry_iso}, filters={"account_id": channel_id}, )
-    except Exception as e:
-        logger.error(f"token update failed for channel {channel_id}: {e}")
-    return new_access_token
 
 def get_valid_access_token11(channel_id,client_id, client_secret, refresh_token, access_token,expires_at_iso):
     now = datetime.now(timezone.utc)
@@ -217,31 +211,30 @@ def post_later(channel_id, file_id, text1, text2, text3):
         tmp_path, mimetype, name = dpp.download_drive_file_to_temp(drive_service, file_id)
     except Exception as e:
         logger.error(f"unable to download the file {file_id} from the drive due to {e}")
-    try:
-        dpp.deleteFile(drive_service, file_id)
-    except Exception as e:
-        logger.error(f"downloaded {file_id} but failed to delete it from drive: {e}")
     if not tmp_path:
         logger.error(f"post_later: unable to download drive file {file_id}")
         return False
     video_ids = []
     try:
-        for channel_id in channel_ids :
-            creds = get_youtube_credentials_for_account_web(channel_id)
+        for chan_id in channel_ids :
+            creds = get_youtube_credentials_for_account_web(chan_id)
             if not creds:
-                logger.error(f"post_later: no credentials found for channel {channel_id}")
+                logger.error(f"post_later: no credentials found for channel {chan_id}")
                 continue
             try:
                 response = upload_video_to_youtube_channel( creds, tmp_path, mimetype, title=text1, description=text2, tags=text3, )
                 video_id = response.get("id")
             except Exception as e:
-                logger.error(f"post_later: upload failed for channel {channel_id}: {e}")
+                logger.error(f"post_later: upload failed for channel {chan_id}: {e}")
+                continue
+            if not video_id:
+                logger.error(f"post_later: no video id returned for channel {chan_id}")
                 continue
             video_ids.append(video_id)
             try:
-                shorts_query(channel_id, creds.token, video_id, "shorts")
+                shorts_query(chan_id, creds.token, video_id, "shorts")
             except Exception as e:
-                logger.error(f"shorts_query scheduling failed for channel {channel_id}: {e}")
+                logger.error(f"shorts_query scheduling failed for channel {chan_id}: {e}")
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
@@ -255,7 +248,10 @@ def rollback_drive(service, file_ids):
         file_ids = [file_ids]
     logger.info(f"rolling back {len(file_ids)} drive file(s)")
     for file_id in file_ids:
-        dpp.deleteFile(service, file_id)
+        try:
+            dpp.deleteFile(service, file_id)
+        except Exception as e:
+            logger.warning(f"rollback delete failed for drive file {file_id}: {e}")
 
 def _publish_to_channel(token, user_id, channel_id, upload_tmp_path, mimetype, caption, description, tags):
     creds = get_youtube_credentials_for_account(token, user_id, channel_id)
@@ -267,6 +263,9 @@ def _publish_to_channel(token, user_id, channel_id, upload_tmp_path, mimetype, c
         video_id = response.get("id")
     except Exception:
         logger.exception(f"upload failed for channel {channel_id}")
+        return None
+    if not video_id:
+        logger.error(f"no video id returned for channel {channel_id}")
         return None
     try:
         shorts_query(channel_id, creds.token, video_id, "shorts")
@@ -280,38 +279,43 @@ def _upload_one_account(account_ids, token, user_id, upload_tmp_path, mimetype, 
         created_file, err = dpp.upload_path_to_drive( service, upload_tmp_path, os.path.basename(upload_tmp_path), mimetype, )
         if err is not None or not created_file:
             logger.error("unable to upload to the drive")
-            return False
+            return {"status": False, "state": "failed", "error": "unable to save the video for scheduling"}
         channel_id  = json.dumps(account_ids)
         sccc.insert_post( user_id=channel_id, scheduled_time=timee, access_token="", typeee="Shorts_later", text1=caption, text2=description, text3=tags, media_id=created_file.get("id"), )
-        return {"account": channel_id, "status": "scheduled", "scheduled_time": timee.isoformat()}
+        return {"status": True, "state": "scheduled", "accounts": account_ids, "scheduled_time": timee.isoformat()}
     failed_one = 0
-    video_ids = []
+    uploaded = []
+    failed = []
     for account_id in account_ids :
-        if failed_one > MAX_FAILURE :
-            logger.error(f"failed to upload the shorts for user {user_id} , done with {results}")
-            return False
-        results = _publish_to_channel(token, user_id, account_id, upload_tmp_path, mimetype, caption, description, tags)
-        if not results :
+        if failed_one >= MAX_FAILURE :
+            logger.error(f"too many failures for user {user_id}, uploaded {uploaded}, skipped the rest")
+            failed.append(account_id)
+            continue
+        video_id = _publish_to_channel(token, user_id, account_id, upload_tmp_path, mimetype, caption, description, tags)
+        if not video_id :
+            failed_one += 1
+            failed.append(account_id)
             logger.error(f"failed to upload the shorts for account_id {account_id}")
-        video_ids.append(results)
-    return video_ids 
+            continue
+        uploaded.append({"account_id": account_id, "video_id": video_id})
+    return {"status": bool(uploaded), "state": "published" if uploaded else "failed", "uploaded": uploaded, "failed": failed}
 
 def upload_video_to_youtube_channel(creds, tmp_path, mimetype, title, description="", tags=None, category_id="22", privacy_status="public"):
     youtube_service = build("youtube", "v3", credentials=creds, cache_discovery=False)
-    media = MediaFileUpload(tmp_path, mimetype=mimetype, chunksize=10 * 1024 * 1024, resumable=True)
+    media_file = MediaFileUpload(tmp_path, mimetype=mimetype, chunksize=10 * 1024 * 1024, resumable=True)
     body = { "snippet": {"title": title, "description": description, "tags": tags or [], "categoryId": category_id},"status": {"privacyStatus": privacy_status}, }
-    request_ = youtube_service.videos().insert(part="snippet,status", body=body, media_body=media)
+    request_ = youtube_service.videos().insert(part="snippet,status", body=body, media_body=media_file)
     return _upload_resumable_with_retry(request_)
 
 @app.route("/auth/login", methods=['POST'])
 def connect_youtube():
     body = request.get_json(silent=True) or {}
-    token = body.get("token") or request.args.get("token")
+    token = request.cookies.get("token")
     if not token:
-        return jsonify({"status": False}), 403
+        return _err("'token' is required", 400)
     tokench = au.process(token=token)
     if not tokench["status"]:
-        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
+        return _err("auth failed", 403, reason=tokench["reason"])
     user_id = tokench["user_id"]
     state = serializer.dumps(user_id)
     flow = build_flow()
@@ -324,7 +328,7 @@ def connect_youtube():
         dbimp.insert_rows( "tableverify",{"id": user_id, "platform": "youtube", "code": flow.code_verifier})
     except Exception:
         logger.exception("failed to store pkce verifier")
-        return jsonify({"status": False, "error": "could not start login"}), 500
+        return _err("could not start login", 500)
     return jsonify({"status": True, "auth_url": auth_url}), 200
 
 @app.route("/auth/callback", methods=['GET'])
@@ -332,18 +336,18 @@ def youtube_oauth_callback():
     state = request.args.get("state")
     code = request.args.get("code")
     if not code:
-        return jsonify({"error": "missing code", "details": request.args.get("error")}), 400
+        return _err("missing code", 400, details=request.args.get("error"))
     if not state:
-        return jsonify({"error": "missing state"}), 400
+        return _err("missing state", 400)
     try:
         user_id = serializer.loads(state, max_age=STATE_MAX_AGE)
     except SignatureExpired:
-        return jsonify({"error": "state expired, please reconnect"}), 400
+        return _err("state expired, please reconnect", 400)
     except BadSignature:
-        return jsonify({"error": "invalid state"}), 400
+        return _err("invalid state", 400)
     rows = dbimp.select_rows("tableverify", select="code", filters={"id": user_id, "platform": "youtube"})
     if not rows:
-        return jsonify({"error": "no login in progress, please reconnect"}), 400
+        return _err("no login in progress, please reconnect", 400)
     verifier = rows[0]["code"]
     try:  
         dbimp.delete_rows("tableverify", {"id": user_id, "platform": "youtube"})
@@ -355,104 +359,108 @@ def youtube_oauth_callback():
         flow.fetch_token(code=code)
     except Exception:
         logger.exception("token exchange failed")
-        return jsonify({"error": "token exchange failed, please reconnect"}), 401
+        return _err("token exchange failed, please reconnect", 401)
     creds = flow.credentials
     try:
         youtube = build("youtube", "v3", credentials=creds)
         channel = youtube.channels().list(part="snippet", mine=True).execute()
     except Exception:
         logger.exception("youtube channel lookup failed")
-        return jsonify({"error": "youtube error"}), 502
+        return _err("youtube error", 502)
     items = channel.get("items", [])
     if not items:
-        return jsonify({"error": "no_youtube_channel","detail": "authenticated Google account has no YouTube channel"}), 400
+        return _err("no_youtube_channel", 400, detail="authenticated Google account has no YouTube channel")
     channel_title = items[0]["snippet"]["title"]
     channel_id = items[0]["id"]
     try:
         save_youtube_account_web(user_id, channel_id, channel_title, creds)
     except Exception as e:
         logger.exception("save_youtube_account failed")
-        return jsonify({"status": False, "error": "could not save account"}), 403
+        return _err("could not save account", 500)
     return redirect(homepage, code=302)
 
 @app.route("/upload/short", methods=["POST"])
 @limiter.limit("3 per minute")
 def upload():
     data = request.form
-    token = data.get("token")
+    token = request.cookies.get("token")
     if not token:
-        return jsonify({"error": "'token' is required"}), 400
+        return _err("'token' is required", 400)
     tokench = au.process(token=token)
     if not tokench["status"]:
-        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
+        return _err("auth failed", 403, reason=tokench["reason"])
     user_id = tokench["user_id"]
     publish = data.get("publish", "true")
     timee_raw = data.get("time")
     publish_now = str(publish).strip().lower() == "true"
-    accounts = data.getlist("account_id")
-    if not accounts :
-            return jsonify({"error": "accounts must be a there"}), 400
-    if not isinstance(accounts, list) or not all(isinstance(a, str) for a in accounts):
-        return jsonify({"error": "accounts must be a list"}), 400
-    accounts = list(dict.fromkeys(a.strip() for a in accounts if a.strip()))
+    accounts = list(dict.fromkeys(a.strip() for a in data.getlist("account_id") if isinstance(a, str) and a.strip()))
     if not accounts:
-        return jsonify({"error": "'accounts' is required (one or more connected channel ids)"}), 400
+        return _err("'account_id' is required (one or more connected channel ids)", 400)
     now_dt = datetime.now(timezone.utc)
     timee = None
     if not publish_now:
         timee = parse_datetime(timee_raw)
         if timee is None:
-            return jsonify({"error": "invalid or missing date/time"}), 400
+            return _err("invalid or missing date/time", 400)
         lb = now_dt + timedelta(seconds=180)
         up = now_dt + timedelta(hours=72)
         if timee < lb or timee > up:
-            return jsonify({"error": "invalid time for the posting"}), 400
-    if not lmmm.checkk(tokench["token"],user_id,now_dt.isoformat(),len(accounts)):
-        return jsonify({"error": "limit has been reached"}) ,400
-    caption = data.get("caption") or ""
-    description = data.get("description") or ""
-    tags = [t.strip() for t in (data.get("tags") or "").split(",") if t.strip()]
-    try:
-        executor.submit(upload_short_job,request, caption, description, tags, accounts, token, user_id, publish_now, timee)
-    except Exception:
-        logger.exception(f"failed to queue the upload for shorts for {accounts} from the user {user_id}")
-    return jsonify({"status":True}), 200
-    
-def upload_short_job(request , caption, description, tags, accounts, token, user_id, publish_now, timee):
+            return _err("invalid time for the posting", 400)
     uploaded_file = request.files.get("file")
     if not uploaded_file or uploaded_file.filename == "":
-        logger.error("file required (form-data field: file)")
-        return
+        return _err("file required (form-data field: file)", 400)
     uploaded_file.stream.seek(0, os.SEEK_END)
     size = uploaded_file.stream.tell()
     uploaded_file.stream.seek(0)
+    if size == 0:
+        return _err("file is empty", 400)
+    if size > MAX_VIDEO_SIZE:
+        return _err(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes", 413)
     head = uploaded_file.stream.read(2048)
     uploaded_file.stream.seek(0)
     mime = magic.from_buffer(head, mime=True)
-    if size > MAX_VIDEO_SIZE:
-        logger.error(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
-        return
     if mime not in ALLOWED_MIME_TYPES:
-        logger.error(f"unsupported file type: {mime}")
-        return
+        return _err(f"unsupported file type: {mime}", 415)
+    if not lmmm.checkk(tokench["token"],user_id,now_dt.isoformat(),len(accounts)):
+        return _err("limit has been reached", 429)
+    upload_tmp_path = None
     try:
         suffix = os.path.splitext(uploaded_file.filename)[1] or ".mp4"
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            uploaded_file.save(tmp.name)
             upload_tmp_path = tmp.name
-    except :
-        logger.error(f"failed to save the tempfile for the user {user_id}")
-        os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
-        return 
+            uploaded_file.save(tmp.name)
+    except Exception:
+        logger.exception(f"failed to save the tempfile for the user {user_id}")
+        if upload_tmp_path and os.path.exists(upload_tmp_path):
+            os.remove(upload_tmp_path)
+        return _err("could not process the file", 500)
+    caption = data.get("caption") or ""
+    description = data.get("description") or ""
+    tags = [t.strip() for t in (data.get("tags") or "").split(",") if t.strip()]
+    random_uuid = str(uuid.uuid4())
+    _set_job_state(random_uuid, {"status": None, "state": "processing"})
+    try:
+        executor.submit(upload_short_job, upload_tmp_path, mime, caption, description, tags, accounts, token, user_id, publish_now, timee, random_uuid)
+    except Exception:
+        logger.exception(f"failed to queue the upload for shorts for {accounts} from the user {user_id}")
+        if os.path.exists(upload_tmp_path):
+            os.remove(upload_tmp_path)
+        return _err("could not queue the upload", 500)
+    return jsonify({"status":True, "upload_id":random_uuid}), 202
+    
+def upload_short_job(upload_tmp_path, mimetype, caption, description, tags, accounts, token, user_id, publish_now, timee, random_uuid):
     try:
         if not media.process_video(upload_tmp_path,MAX_SHORT_SECONDS):
             logger.info(f"videos unable to parse seconds for user {user_id}")
+            _set_job_state(random_uuid, {"status": False, "state": "failed", "error": "video is corrupted or longer than the shorts limit"})
             return 
-        x = _upload_one_account(accounts, token, user_id, upload_tmp_path, uploaded_file.mimetype, caption, description, tags, publish_now, timee)
-        if not  x :
+        x = _upload_one_account(accounts, token, user_id, upload_tmp_path, mimetype, caption, description, tags, publish_now, timee)
+        if not x["status"] :
             logger.info(f"fail to post the user shorts {accounts}")
+        _set_job_state(random_uuid, x)
     except Exception:
         logger.exception(f"upload job crashed for user {user_id}")
+        _set_job_state(random_uuid, {"status": False, "state": "failed", "error": "upload crashed"})
     finally:
         if upload_tmp_path and os.path.exists(upload_tmp_path):
             os.remove(upload_tmp_path)
@@ -460,46 +468,76 @@ def upload_short_job(request , caption, description, tags, accounts, token, user
 @app.route("/shorts", methods=["POST"])
 @limiter.limit("10 per minute")
 def fetch_shorts():
-    token = request.args.get("token") or (request.get_json(silent=True) or {}).get("token")
-    account_name = request.args.get("name") or (request.get_json(silent=True) or {}).get("name")
+    data = request.get_json(silent=True) or {}
+    token = request.cookies.get("token") 
+    account_name = data.get("name")
     if not token or not account_name:
-        return jsonify({"error": "'token' and 'name' are required"}), 400
+        return _err("'token' and 'name' are required", 400)
     tokench = au.process(token=token)
     if not tokench["status"]:
-        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
+        return _err("auth failed", 403, reason=tokench["reason"])
     rows = dbimp.select_rows( TABLE_NAME, select="account_id", filters={"id": tokench["user_id"], "channel_title": account_name},    )
     if not rows:
-        return jsonify({"error": "account not found"}), 404
+        return _err("account not found", 404)
     channel_id = rows[0]["account_id"]
-    channel_resp = session.get( f"{YOUTUBE_DATA_URL}/channels", params={"part": "contentDetails", "id": channel_id, "key": YOUTUBE_API_KEY}, timeout=10, )
-    channel_resp.raise_for_status()
-    channel_items = channel_resp.json().get("items", [])
-    if not channel_items:
-        return jsonify({"error": "channel not found on youtube"}), 404
-    uploads_playlist_id = channel_items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
-    video_ids = []
-    page_token = None
-    while True:
-        params = {"part": "contentDetails", "playlistId": uploads_playlist_id, "maxResults": 50, "key": YOUTUBE_API_KEY}
-        if page_token:
-            params["pageToken"] = page_token
-        playlist_resp = session.get(f"{YOUTUBE_DATA_URL}/playlistItems", params=params, timeout=10)
-        playlist_resp.raise_for_status()
-        data = playlist_resp.json()
-        video_ids.extend(item["contentDetails"]["videoId"] for item in data.get("items", []))
-        page_token = data.get("nextPageToken")
-        if not page_token:
-            break
-    shorts = []
-    for i in range(0, len(video_ids), 50):
-        batch = video_ids[i: i + 50]
-        videos_resp = session.get( f"{YOUTUBE_DATA_URL}/videos", params={"part": "snippet,contentDetails,statistics", "id": ",".join(batch), "key": YOUTUBE_API_KEY}, timeout=10, )
-        videos_resp.raise_for_status()
-        for item in videos_resp.json().get("items", []):
-            seconds = int(isodate.parse_duration(item["contentDetails"]["duration"]).total_seconds())
-            if seconds <= MAX_SHORT_SECONDS:
-                shorts.append({ "video_id": item["id"], "published_at": item["snippet"]["publishedAt"], "caption": item["snippet"]["title"], "thumbnail": item["snippet"]["thumbnails"]["high"]["url"], "views": item["statistics"].get("viewCount", 0), "likes": item["statistics"].get("likeCount", 0), "comments": item["statistics"].get("commentCount", 0), "duration_seconds": seconds,})
-    return jsonify({"shorts": shorts})
+    try:
+        channel_resp = session.get( f"{YOUTUBE_DATA_URL}/channels", params={"part": "contentDetails", "id": channel_id, "key": YOUTUBE_API_KEY}, timeout=10, )
+        channel_resp.raise_for_status()
+        channel_items = channel_resp.json().get("items", [])
+        if not channel_items:
+            return _err("channel not found on youtube", 404)
+        uploads_playlist_id = channel_items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        video_ids = []
+        page_token = None
+        while True:
+            params = {"part": "contentDetails", "playlistId": uploads_playlist_id, "maxResults": 50, "key": YOUTUBE_API_KEY}
+            if page_token:
+                params["pageToken"] = page_token
+            playlist_resp = session.get(f"{YOUTUBE_DATA_URL}/playlistItems", params=params, timeout=10)
+            playlist_resp.raise_for_status()
+            data = playlist_resp.json()
+            video_ids.extend(item["contentDetails"]["videoId"] for item in data.get("items", []))
+            page_token = data.get("nextPageToken")
+            if not page_token:
+                break
+        shorts = []
+        for i in range(0, len(video_ids), 50):
+            batch = video_ids[i: i + 50]
+            videos_resp = session.get( f"{YOUTUBE_DATA_URL}/videos", params={"part": "snippet,contentDetails,statistics", "id": ",".join(batch), "key": YOUTUBE_API_KEY}, timeout=10, )
+            videos_resp.raise_for_status()
+            for item in videos_resp.json().get("items", []):
+                seconds = int(isodate.parse_duration(item["contentDetails"]["duration"]).total_seconds())
+                if seconds <= MAX_SHORT_SECONDS:
+                    shorts.append({ "video_id": item["id"], "published_at": item["snippet"]["publishedAt"], "caption": item["snippet"]["title"], "thumbnail": item["snippet"]["thumbnails"]["high"]["url"], "views": item["statistics"].get("viewCount", 0), "likes": item["statistics"].get("likeCount", 0), "comments": item["statistics"].get("commentCount", 0), "duration_seconds": seconds,})
+    except requests.RequestException:
+        logger.exception(f"youtube api failed while fetching shorts for {channel_id}")
+        return _err("youtube api error", 502)
+    except Exception:
+        logger.exception(f"fetch shorts crashed for {channel_id}")
+        return _err("could not fetch shorts", 500)
+    return jsonify({"status": True, "shorts": shorts}) , 200
+
+@app.route("/post-check", methods=["POST"])
+@limiter.limit("20 per minute")
+def valkey_check():
+    data = request.get_json(silent=True) or {}
+    token = request.cookies.get("token")
+    post_id = data.get("post_id")
+    if not token or not post_id :
+        return _err("post_id and token is required", 400)
+    tokench = au.process(token=token)
+    if not tokench["status"]:
+        return _err("auth failed", 403, reason=tokench["reason"])
+    valkey_cache = dbimp.cache.get(post_id)
+    if valkey_cache is None:
+        return _err("post not found or expired", 404)
+    if isinstance(valkey_cache, bytes):
+        valkey_cache = valkey_cache.decode()
+    try:
+        valkey_cache = json.loads(valkey_cache)
+    except (ValueError, TypeError):
+        pass
+    return jsonify({"status":True ,"result":valkey_cache}) , 200
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
