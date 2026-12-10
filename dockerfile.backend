@@ -9,6 +9,8 @@ RUN useradd -m appuser
 RUN usermod -aG project_m appuser
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
+# downlaod only required dependencies not optional pakages and in the ned deletes the apt list from the update 
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*  
 COPY database/UserDB.py ./database/UserDB.py
 COPY Drive/ ./Drive/
 COPY Gmail/Read_mails.py ./Gmail/Read_mails.py
@@ -27,6 +29,8 @@ COPY Whatsapp/login.py ./Whatsapp/login.py
 COPY Whatsapp/new.py ./Whatsapp/new.py
 COPY Whatsapp/webhook.py ./Whatsapp/webhook.py
 COPY X/ ./X/
+COPY media_proces.py ./media_proces.py
+COPY drive_data_sender.py ./drive_data_sender.py
 COPY youtube/ ./youtube/
 COPY authnew.py ./authnew.py
 COPY campaign.py ./campaign.py
