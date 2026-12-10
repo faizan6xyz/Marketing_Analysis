@@ -1,3 +1,4 @@
+import json
 import os
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify , url_for
@@ -19,6 +20,9 @@ CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST",
 TOKEN_TTL = timedelta(hours=2)
 oauth = OAuth(app)
 oauth.register( name="google", client_id=os.environ.get("GOOGLE_CLIENT_ID"), client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"), server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",client_kwargs={"scope": "openid email profile"}, )
+
+def _err(message, code, **extra):
+    return jsonify({"status": False, "error": message, **extra}), code
 
 def all_values(rows, key):
     if not rows:
@@ -214,6 +218,27 @@ def update_workflow():
     except Exception:
         return jsonify({"status": False, "reason": "server error"}), 500
     return jsonify({"status":True, "reason": "updated"}) ,200
+
+@app.route("/post-check", methods=["POST"])
+def valkey_check():
+    data = request.get_json(silent=True) or {}
+    token = request.cookies.get("token")
+    post_id = data.get("post_id")
+    if not token or not post_id :
+        return _err("post_id and token is required", 400)
+    tokench = au.process(token=token)
+    if not tokench["status"]:
+        return _err("auth failed", 403, reason=tokench["reason"])
+    valkey_cache = dbimp.cache.get(post_id)
+    if valkey_cache is None:
+        return _err("post not found or expired", 404)
+    if isinstance(valkey_cache, bytes):
+        valkey_cache = valkey_cache.decode()
+    try:
+        valkey_cache = json.loads(valkey_cache)
+    except (ValueError, TypeError):
+        pass
+    return jsonify({"status":True ,"result":valkey_cache}) , 200
 
 if __name__ == "__main__":
     app.run(port=5000, debug=True)

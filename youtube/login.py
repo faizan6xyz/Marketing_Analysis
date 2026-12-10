@@ -517,27 +517,5 @@ def fetch_shorts():
         return _err("could not fetch shorts", 500)
     return jsonify({"status": True, "shorts": shorts}) , 200
 
-@app.route("/post-check", methods=["POST"])
-@limiter.limit("20 per minute")
-def valkey_check():
-    data = request.get_json(silent=True) or {}
-    token = request.cookies.get("token")
-    post_id = data.get("post_id")
-    if not token or not post_id :
-        return _err("post_id and token is required", 400)
-    tokench = au.process(token=token)
-    if not tokench["status"]:
-        return _err("auth failed", 403, reason=tokench["reason"])
-    valkey_cache = dbimp.cache.get(post_id)
-    if valkey_cache is None:
-        return _err("post not found or expired", 404)
-    if isinstance(valkey_cache, bytes):
-        valkey_cache = valkey_cache.decode()
-    try:
-        valkey_cache = json.loads(valkey_cache)
-    except (ValueError, TypeError):
-        pass
-    return jsonify({"status":True ,"result":valkey_cache}) , 200
-
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
