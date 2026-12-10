@@ -1,3 +1,7 @@
+import json
+from PIL import Image , ImageOps
+import uuid
+import subprocess
 import magic
 import tempfile
 import os
@@ -46,14 +50,14 @@ IMAGE_EXTENSIONS = (".jpg", ".png","jpeg")
 ALLOWED_MIME_TYPES = {"image": { "image/jpeg", }, "video": { "video/mp4", }, "story": { "image/jpeg","video/mp4", }, "carousel": { "image/jpeg","video/mp4", },}
 MAX_REEL_SECONDS = 15 * 60
 MIN_REEL_SECONDS = 3
-MAX_STORY_SECONDS = 60
+MAX_STORY_SECONDS = 59  # story and video share the same duration 
 MIN_STORY_SECONDS = 3
-MAX_VIDEO_SECONDS = 60 * 60
-MIN_VIDEO_SECONDS = 3
-MAX_CROUSAL_SECONDS = 59
 PHOTO_SIZE = 10 * 1024 * 1024
 STORY_SIZE = 100 * 1024 * 1024
 REEL_SIZE = 100 * 1024 * 1024
+MEDIA_DIR = "/media"
+FFMPEG_THREADS = 2
+NICE_LEVEL = "10"
 MAX_FAILURES = 3
 session = requests.Session()    
 
@@ -86,6 +90,52 @@ def cleanup_tmp(paths):
         except OSError:
             logger.warning(f"could not remove temp file {path}")
 
+def process_photo(tmp_path):
+    out_path = None
+    try:
+        img = Image.open(tmp_path)
+        img.verify()
+        img = Image.open(tmp_path)
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".jpg")
+        img.save(out_path, "JPEG", quality=90)
+        return out_path
+    except Exception:
+        remove_files(out_path)
+        return False
+
+def process_video(tmp_path, media_type):
+    probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
+    if probe.returncode != 0:
+        raise ValueError("not a valid video file")
+    info = json.loads(probe.stdout)
+    streams = info.get("streams") or []
+    if not streams:
+        raise ValueError("no video stream found")
+    try:
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0
+    DURATION = MAX_REEL_SECONDS if media_type == "reel" else MAX_STORY_SECONDS
+    MIN = MIN_REEL_SECONDS if media_type == "reel" else MIN_STORY_SECONDS
+    if duration <= MIN or duration > DURATION:
+        raise ValueError(f"video duration must be under {DURATION} seconds")
+    out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
+    cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(DURATION), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        remove_files(out_path)
+        raise ValueError("video processing timed out")
+    if result.returncode != 0:
+        remove_files(out_path)
+        raise ValueError("video processing failed")
+    return out_path
+
+def remove_files(tmp_path):
+    if tmp_path and os.path.exists(tmp_path):
+        os.remove(tmp_path)
+
 def get_files_and_validate(request, media_type):
     def err(message):
         return None, None, None, None, message
@@ -99,7 +149,6 @@ def get_files_and_validate(request, media_type):
     tmp_files, durations, sizes, is_video = [], [], [], []
     total_size = 0
     def fail(message):
-        cleanup_tmp([f["path"] for f in tmp_files])
         logger.warning(f"{media_type} validation failed: {message}")
         return err(message)
     try:
@@ -131,24 +180,26 @@ def get_files_and_validate(request, media_type):
                     logger.exception("get_duration failed")
                     return fail("could not read video duration")
             if media_type == "reel":
-                if not video:
+                if not video :
                     return fail("reel must be a video")
-                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS):
+                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) or not process_video(tmp_path , media_type):
                     return fail("reel failed size/duration validation")
             elif media_type == "story":
                 if video:
-                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS):
+                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS) or not process_video(tmp_path , media_type):
                         return fail("story failed size/duration validation")
                 elif size > PHOTO_SIZE:
                     return fail("story photo exceeds max size")
             elif media_type == "photo":
-                if size > PHOTO_SIZE:
+                if size > PHOTO_SIZE or not process_photo(tmp_path):
                     return fail("photo failed size validation")
             elif media_type == "carousel":
                 limit = REEL_SIZE if video else PHOTO_SIZE
-                if size > limit:
+                if size > limit :
                     return fail("carousel item exceeds max size")
-                if video and duration > MAX_CROUSAL_SECONDS:
+                if not video and process_photo(tmp_path):
+                    return fail("unable to parse photo")
+                if video and duration > MAX_STORY_SECONDS or not process_video(tmp_path , media_type):
                     return fail("carousel video exceeds max duration")
             sizes.append(size)
             durations.append(duration)  # None for images
@@ -159,18 +210,6 @@ def get_files_and_validate(request, media_type):
         cleanup_tmp([f["path"] for f in tmp_files])
         logger.exception(f"{media_type} validation crashed")
         raise
-
-def deleteFile(service ,file_id):
-    if not service :
-        return False
-    if not file_id:
-        return False
-    try: 
-        service.files().delete(fileId=file_id).execute()
-    except Exception:
-        logger.warning(f"failed to delete drive file {file_id}")
-        return False
-    return True
 
 def upload_files_to_drive(service, tmp_files):
     results = []
@@ -273,12 +312,12 @@ def _run_jobs(typeofpost, usernames, rows_by_username, tokench, post_fn, token, 
         logger.info(f"{typeofpost} job finished: {successes} ok, {failures} failed")
         if successes == 0:
             for drive_id in drive_ids:
-                deleteFile(service, drive_ids)
+                dpp.deleteFile(service, drive_id)
     except Exception:
         logger.exception(f"{typeofpost} job crashed")
         if service and drive_ids:
             for drive_id in drive_ids:
-                deleteFile(service, drive_id)
+                dpp.deleteFile(service, drive_id)
 
 @app.route("/auth/login", methods=["POST"])
 @limiter.limit("10 per minute")
