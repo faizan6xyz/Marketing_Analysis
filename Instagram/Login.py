@@ -1,8 +1,4 @@
 import media_proces as media
-import json
-from PIL import Image , ImageOps
-import uuid
-import subprocess
 import magic
 import tempfile
 import os
