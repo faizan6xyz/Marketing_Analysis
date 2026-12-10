@@ -1,3 +1,6 @@
+from PIL import Image , ImageOps
+import uuid
+import subprocess
 import database.UserDB as dbimp
 import os
 import Instagram.schedule_video as sccc
@@ -52,6 +55,9 @@ IMAGE_SIZE = 7 * 1024 * 1024
 VIDEO_SIZE = 60 * 1024 * 1024
 MEDIA_UPLOAD_URL = "https://upload.twitter.com/1.1/media/upload.json"
 DURATION = 139
+MEDIA_DIR = "/media"
+FFMPEG_THREADS = 2
+NICE_LEVEL = "10"
 session = requests.Session()    
 
 def upload_image(access_token, file_bytes):
@@ -400,6 +406,46 @@ def cleanup_tmp(paths):
         except OSError:
             logger.warning(f"could not remove temp file {path}")
 
+def process_photo(tmp_path):
+    out_path = None
+    try:
+        img = Image.open(tmp_path)
+        img.verify()
+        img = Image.open(tmp_path)
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".jpg")
+        img.save(out_path, "JPEG", quality=90)
+        return out_path
+    except Exception:
+        remove_files(out_path)
+        return False
+
+def process_video(tmp_path):
+    probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
+    if probe.returncode != 0:
+        raise ValueError("not a valid video file")
+    info = json.loads(probe.stdout)
+    streams = info.get("streams") or []
+    if not streams:
+        raise ValueError("no video stream found")
+    try:
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0
+    if duration <= 0 or duration > DURATION:
+        raise ValueError(f"video duration must be under {DURATION} seconds")
+    out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
+    cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(DURATION), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        remove_files(out_path)
+        raise ValueError("video processing timed out")
+    if result.returncode != 0:
+        remove_files(out_path)
+        raise ValueError("video processing failed")
+    return out_path
+
 def save_files(uploaded_files, media_type):
     if not uploaded_files or all(f.filename == "" for f in uploaded_files):
         return None, "no files uploaded"
@@ -430,6 +476,12 @@ def save_files(uploaded_files, media_type):
                 return fail("file exceeds size limit")
             with tempfile.NamedTemporaryFile(delete=False) as tmp:
                 tmp_path = tmp.name
+            if not process_video(tmp_path) and media_type == "video" :
+                logger.error(f"failed to parse the videos {mime}")
+                return None , "faoled to parse videos"
+            if not process_photo(tmp_path) and media_type == "photo" :
+                logger.error(f"failed to parse the photo {mime}")
+                return None , "fail to parse the photo"
             tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": mime})
             uploaded_file.save(tmp_path)
             saved.append((tmp_path, mime))
@@ -439,10 +491,9 @@ def save_files(uploaded_files, media_type):
         logger.exception(f"{media_type} validation crashed")
         raise
 
-def remove_files(files):
-    for tmp_path, mimetype in files:
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+def remove_files(tmp_path):
+    if tmp_path and os.path.exists(tmp_path):
+        os.remove(tmp_path)
 
 @app.route("/post/text", methods=["POST"])
 @limiter.limit("3 per minute")
