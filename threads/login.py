@@ -1,4 +1,7 @@
-from moviepy import VideoFileClip
+import json
+from PIL import Image , ImageOps
+import uuid
+import subprocess
 import database.UserDB as dbimp
 import os
 import re
@@ -45,10 +48,12 @@ MEDIA_EXTENSION = (".mp4", ".mov", ".avi", ".mkv", ".webm",".jpg", ".png","jpeg"
 THREADS_REDIRECT_URI = os.environ.get("THREADS_REDIRECT_URI")
 BASE_URL = os.environ.get("BASE_URL")
 MAX_FAILURE = 3
+MEDIA_DIR = "/media"
+FFMPEG_THREADS = 2
+NICE_LEVEL = "10"
 MAX_VIDEO_DURATION = 299
 MAX_VIDEO_SIZE = 40 * 1024 * 1024
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
-MAX_FILE_SIZE = 50 * 1024 * 1024
 STATE_MAX_AGE = 600  # seconds
 REQ_TIMEOUT = 15  # seconds, every outgoing request gets this
 THREADS_SCOPES = "threads_basic,threads_content_publish,threads_manage_insights,threads_manage_replies,threads_read_replies"
@@ -441,6 +446,51 @@ def wait_for_threads_container(access_token, creation_id, timeout=30, interval=2
     logger.error("container %s did not finish processing in time", creation_id)
     return False
 
+def process_photo(tmp_path):
+    out_path = None
+    try:
+        img = Image.open(tmp_path)
+        img.verify()
+        img = Image.open(tmp_path)
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".jpg")
+        img.save(out_path, "JPEG", quality=90)
+        return out_path
+    except Exception:
+        remove_files(out_path)
+        return False
+
+def process_video(tmp_path):
+    probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
+    if probe.returncode != 0:
+        raise ValueError("not a valid video file")
+    info = json.loads(probe.stdout)
+    streams = info.get("streams") or []
+    if not streams:
+        raise ValueError("no video stream found")
+    try:
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0
+    if duration <= 0 or duration > MAX_VIDEO_DURATION:
+        raise ValueError(f"video duration must be under {MAX_VIDEO_DURATION} seconds")
+    out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
+    cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(MAX_VIDEO_DURATION), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        remove_files(out_path)
+        raise ValueError("video processing timed out")
+    if result.returncode != 0:
+        remove_files(out_path)
+        raise ValueError("video processing failed")
+    return out_path
+
+def remove_files(tmp_path):
+    if tmp_path and os.path.exists(tmp_path):
+        os.remove(tmp_path)
+
+
 def get_access_token_by_username(token, user_id, username):
     try:
         rows = dbimp.select_rows( THREADS_TABLE_NAME, select="account_id,access_token,token_expire", filters={"id": user_id, "username": username} )
@@ -642,6 +692,12 @@ def post_text(request, publish_now, comment, message, tokench, timee, typepost):
                 logger.error("failed to process uploaded file")
                 os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
                 return 
+            if not process_video(upload_tmp_path) and typepost == "video":
+                logger.error("unable to parse videos")
+                return
+            if not process_photo(upload_tmp_path) and typepost == "photo":
+                logger.error("unable to parse videos")
+                return
             service = dpp.get_drive_service(user_id)
             created_file, err = dpp.upload_path_to_drive(service,upload_tmp_path,os.path.basename(upload_tmp_path),mime,)
             if err or not created_file:
@@ -713,6 +769,16 @@ def post_carousel(access_tokens, threads_user_ids, text, publish_now, timee, com
             uploaded_file.stream.seek(0, os.SEEK_END)
             size = uploaded_file.stream.tell()
             uploaded_file.stream.seek(0)
+            head = uploaded_file.stream.read(2048)
+            uploaded_file.stream.seek(0)
+            mime = magic.from_buffer(head, mime=True)
+            if mime in ALLOWED_MIME_TYPES["image"] and size > MAX_IMAGE_SIZE and process_photo(path):
+                logger.error(f"image too large, max {MAX_IMAGE_SIZE}")
+                return
+            if mime in ALLOWED_MIME_TYPES["video"] and process_video(path):
+                if size > MAX_VIDEO_SIZE:
+                    logger.error(f"video too large, max {MAX_VIDEO_SIZE}")
+                    return
             suffix = os.path.splitext(uploaded_file.filename or "")[1].lower()
             try:
                 with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -722,24 +788,26 @@ def post_carousel(access_tokens, threads_user_ids, text, publish_now, timee, com
             except Exception:
                 logger.exception("failed to save tempfile for user %s", user_id)
                 logger.error("failed to process uploaded file")
-            mime = magic.from_file(path, mime=True)
-            if mime in ALLOWED_MIME_TYPES["image"] and size > MAX_IMAGE_SIZE:
-                logger.error(f"image too large, max {MAX_IMAGE_SIZE}")
-            if mime in ALLOWED_MIME_TYPES["video"]:
-                if size > MAX_VIDEO_SIZE:
-                    logger.error(f"video too large, max {MAX_VIDEO_SIZE}")
-                with VideoFileClip(path) as video:
-                    if video.duration > MAX_VIDEO_DURATION:
-                        logger.error("video duration too long")
+                for p in tmp_paths:
+                    if os.path.exists(p):
+                        os.remove(p)
+                return
             validated.append((path, mime))
         service = dpp.get_drive_service(user_id)
         media_urls = []
+        file_ids = []
         for path, mime in validated:
             created_file, err = dpp.upload_path_to_drive(service, path, os.path.basename(path), mime)
             media_url = created_file.get("webContentLink") if created_file else None
             file_id = created_file.get("id")
-            if err or not media_url:
+            if err or not media_url or not file_id:
                 logger.error("drive upload failed for user %s: %s", user_id, err)
+                for p, file in zip(tmp_paths, file_ids):
+                    if os.path.exists(p):
+                        os.remove(p)
+                    dpp.delete_file_id(service ,file)
+                return  
+            file_ids.append(file_ids)
             media_urls.append(media_url)
     finally:
         for p in tmp_paths:
