@@ -1,3 +1,4 @@
+import media_proces as media
 import json
 from PIL import Image , ImageOps
 import uuid
@@ -90,52 +91,6 @@ def cleanup_tmp(paths):
         except OSError:
             logger.warning(f"could not remove temp file {path}")
 
-def process_photo(tmp_path):
-    out_path = None
-    try:
-        img = Image.open(tmp_path)
-        img.verify()
-        img = Image.open(tmp_path)
-        img = ImageOps.exif_transpose(img).convert("RGB")
-        out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".jpg")
-        img.save(out_path, "JPEG", quality=90)
-        return out_path
-    except Exception:
-        remove_files(out_path)
-        return False
-
-def process_video(tmp_path, media_type):
-    probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
-    if probe.returncode != 0:
-        raise ValueError("not a valid video file")
-    info = json.loads(probe.stdout)
-    streams = info.get("streams") or []
-    if not streams:
-        raise ValueError("no video stream found")
-    try:
-        duration = float(info.get("format", {}).get("duration") or 0)
-    except ValueError:
-        duration = 0
-    DURATION = MAX_REEL_SECONDS if media_type == "reel" else MAX_STORY_SECONDS
-    MIN = MIN_REEL_SECONDS if media_type == "reel" else MIN_STORY_SECONDS
-    if duration <= MIN or duration > DURATION:
-        raise ValueError(f"video duration must be under {DURATION} seconds")
-    out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
-    cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(DURATION), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
-    try:
-        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
-    except subprocess.TimeoutExpired:
-        remove_files(out_path)
-        raise ValueError("video processing timed out")
-    if result.returncode != 0:
-        remove_files(out_path)
-        raise ValueError("video processing failed")
-    return out_path
-
-def remove_files(tmp_path):
-    if tmp_path and os.path.exists(tmp_path):
-        os.remove(tmp_path)
-
 def get_files_and_validate(request, media_type):
     def err(message):
         return None, None, None, None, message
@@ -182,24 +137,24 @@ def get_files_and_validate(request, media_type):
             if media_type == "reel":
                 if not video :
                     return fail("reel must be a video")
-                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) or not process_video(tmp_path , media_type):
+                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) or not media.process_video(tmp_path , MAX_REEL_SECONDS):
                     return fail("reel failed size/duration validation")
             elif media_type == "story":
                 if video:
-                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS) or not process_video(tmp_path , media_type):
+                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS) or not media.process_video(tmp_path , MAX_STORY_SECONDS):
                         return fail("story failed size/duration validation")
                 elif size > PHOTO_SIZE:
                     return fail("story photo exceeds max size")
             elif media_type == "photo":
-                if size > PHOTO_SIZE or not process_photo(tmp_path):
+                if size > PHOTO_SIZE or not media.process_photo(tmp_path):
                     return fail("photo failed size validation")
             elif media_type == "carousel":
                 limit = REEL_SIZE if video else PHOTO_SIZE
                 if size > limit :
                     return fail("carousel item exceeds max size")
-                if not video and process_photo(tmp_path):
+                if not video and media.process_photo(tmp_path):
                     return fail("unable to parse photo")
-                if video and duration > MAX_STORY_SECONDS or not process_video(tmp_path , media_type):
+                if video and duration > MAX_STORY_SECONDS or not media.process_video(tmp_path , MAX_STORY_SECONDS):
                     return fail("carousel video exceeds max duration")
             sizes.append(size)
             durations.append(duration)  # None for images

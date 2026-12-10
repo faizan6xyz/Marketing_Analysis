@@ -1,5 +1,4 @@
-import subprocess
-import uuid
+import media_proces as media
 import os
 import limit as lmmm
 import json
@@ -16,7 +15,6 @@ from flask_limiter.util import get_remote_address
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 import google.auth.transport.requests
 import isodate
-from moviepy import VideoFileClip
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
@@ -63,10 +61,6 @@ TABLE_NAME = "youtube"
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 serializer = URLSafeTimedSerializer(app.secret_key)
 session = requests.Session()    
-
-def get_video_duration(file_path):
-    with VideoFileClip(file_path) as video:
-        return video.duration
 
 def _to_aware_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
@@ -254,18 +248,6 @@ def post_later(channel_id, file_id, text1, text2, text3):
         rollback_drive(service=drive_service,file_ids=[file_id])
     return video_ids[0] if video_ids else False
 
-def deleteFile(service ,file_id):
-    if not service :
-        return False
-    if not file_id:
-        return False
-    try: 
-        service.files().delete(fileId=file_id).execute()
-    except Exception:
-        logger.warning(f"failed to delete drive file {file_id}")
-        return False
-    return True
-
 def rollback_drive(service, file_ids):
     if not file_ids:
         return
@@ -273,7 +255,7 @@ def rollback_drive(service, file_ids):
         file_ids = [file_ids]
     logger.info(f"rolling back {len(file_ids)} drive file(s)")
     for file_id in file_ids:
-        deleteFile(service, file_id)
+        dpp.deleteFile(service, file_id)
 
 def _publish_to_channel(token, user_id, channel_id, upload_tmp_path, mimetype, caption, description, tags):
     creds = get_youtube_credentials_for_account(token, user_id, channel_id)
@@ -435,36 +417,6 @@ def upload():
     except Exception:
         logger.exception(f"failed to queue the upload for shorts for {accounts} from the user {user_id}")
     return jsonify({"status":True}), 200
-
-def process_video(tmp_path):
-    probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
-    if probe.returncode != 0:
-        raise ValueError("not a valid video file")
-    info = json.loads(probe.stdout)
-    streams = info.get("streams") or []
-    if not streams:
-        raise ValueError("no video stream found")
-    try:
-        duration = float(info.get("format", {}).get("duration") or 0)
-    except ValueError:
-        duration = 0
-    if duration <= 0 or duration > MAX_SHORT_SECONDS:
-        raise ValueError(f"video duration must be under {MAX_SHORT_SECONDS} seconds")
-    out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
-    cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(MAX_SHORT_SECONDS), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
-    try:
-        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
-    except subprocess.TimeoutExpired:
-        remove_files(out_path)
-        raise ValueError("video processing timed out")
-    if result.returncode != 0:
-        remove_files(out_path)
-        raise ValueError("video processing failed")
-    return out_path
-
-def remove_files(tmp_path):
-    if tmp_path and os.path.exists(tmp_path):
-        os.remove(tmp_path)
     
 def upload_short_job(request , caption, description, tags, accounts, token, user_id, publish_now, timee):
     uploaded_file = request.files.get("file")
@@ -493,8 +445,8 @@ def upload_short_job(request , caption, description, tags, accounts, token, user
         os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
         return 
     try:
-        if get_video_duration(upload_tmp_path) > MAX_SHORT_SECONDS:
-            logger.info(f"video exceeds max short length of {MAX_SHORT_SECONDS} seconds for user {user_id}")
+        if not media.process_video(upload_tmp_path,MAX_SHORT_SECONDS):
+            logger.info(f"videos unable to parse seconds for user {user_id}")
             return 
         x = _upload_one_account(accounts, token, user_id, upload_tmp_path, uploaded_file.mimetype, caption, description, tags, publish_now, timee)
         if not  x :
