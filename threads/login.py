@@ -1,5 +1,6 @@
 import media_proces as media
 import json
+import uuid
 import database.UserDB as dbimp
 import os
 import re
@@ -8,7 +9,6 @@ import requests
 from urllib.parse import urlencode
 from flask_cors import CORS
 import limit as lmmm
-import json
 from flask import Flask, request, jsonify, redirect
 import tempfile
 from datetime import datetime, timezone, timedelta
@@ -35,14 +35,14 @@ if not app.secret_key:
     app.secret_key = os.urandom(32).hex()
 serializer = URLSafeTimedSerializer(app.secret_key)
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
-app.config["MAX_CONTENT_LENGTH"] = 70 * 1024 * 1024  # means 70 MB is the maximum request size it could have
+app.config["MAX_CONTENT_LENGTH"] = 70 * 1024 * 1024
 THREADS_TABLE_NAME = "threads"
 THREADS_APP_ID = os.environ.get("Threads_app_id")
 ALLOWED_MIME_TYPES = { "image" : {"image/jpeg","image/png","image/webp"}, "video" : {"video/mp4","video/quicktime",}}
 executor = ThreadPoolExecutor(max_workers=4)
 THREADS_API = "https://graph.threads.com/v1.0"
 THREADS_APP_SECRET = os.environ.get("Threads_app_secrects")
-MEDIA_EXTENSION = (".mp4", ".mov", ".avi", ".mkv", ".webm",".jpg", ".png","jpeg")
+MEDIA_EXTENSION = (".mp4", ".mov", ".avi", ".mkv", ".webm",".jpg", ".png",".jpeg")
 THREADS_REDIRECT_URI = os.environ.get("THREADS_REDIRECT_URI")
 BASE_URL = os.environ.get("BASE_URL")
 MAX_FAILURE = 3
@@ -52,8 +52,9 @@ NICE_LEVEL = "10"
 MAX_VIDEO_DURATION = 299
 MAX_VIDEO_SIZE = 40 * 1024 * 1024
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
-STATE_MAX_AGE = 600  # seconds
-REQ_TIMEOUT = 15  # seconds, every outgoing request gets this
+STATE_MAX_AGE = 600
+REQ_TIMEOUT = 15
+RESULT_TTL = 3600
 THREADS_SCOPES = "threads_basic,threads_content_publish,threads_manage_insights,threads_manage_replies,threads_read_replies"
 THREADS_AUTH_URL = "https://threads.net/oauth/authorize"
 THREADS_TOKEN_URL = "https://graph.threads.net/oauth/access_token"
@@ -62,11 +63,55 @@ THREADS_API_BASE = "https://graph.threads.net/v1.0"
 THREADS_REFRESH_URL = "https://graph.threads.net/refresh_access_token"
 THREADS_ME_URL = "https://graph.threads.net/v1.0/me"
 
-session = requests.Session()    
+session = requests.Session()
 _SECRET_RE = re.compile(r"(access_token|client_secret)=[^&\s'\"]+")
 
 def _safe(e):
     return _SECRET_RE.sub(r"\1=***", str(e))
+
+def new_job_id():
+    return str(uuid.uuid4())
+
+def set_processing(random_uuid):
+    dbimp.cache.set(random_uuid, {"status": None, "state": "processing"}, ex=300)
+
+def job_failed(random_uuid, error):
+    dbimp.cache.set(random_uuid, {"status": False, "state": "failed", "error": str(error)}, ex=RESULT_TTL)
+
+def job_done(random_uuid, uploaded, failed, state="published"):
+    dbimp.cache.set(random_uuid, {"status": True, "state": state, "uploaded": uploaded, "failed": failed}, ex=RESULT_TTL)
+
+def _finish(random_uuid, uploaded, failedd, publish_now):
+    if not uploaded:
+        job_failed(random_uuid, "posting failed for every account: " + "; ".join(f"{f['account']} ({f['reason']})" for f in failedd))
+        return
+    job_done(random_uuid, uploaded, failedd, state="published" if publish_now else "scheduled")
+
+def cleanup_tmp(paths):
+    for path in paths or []:
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            logger.warning("could not remove temp file %s", path)
+
+def delete_drive_urls(user_id, urls):
+    urls = [u for u in urls if u]
+    if not urls:
+        return
+    try:
+        service = dpp.get_drive_service(user_id)
+    except Exception as e:
+        logger.error(f"unable to get the drive service for user {user_id} to delete the files: {e}")
+        return
+    if not service:
+        return
+    for url in urls:
+        try:
+            delete_file_id = dpp.extract_file_id(url)
+            dpp.deleteFile(service, delete_file_id)
+        except Exception as e:
+            logger.error(f"unable to delete the file {url} from the drive for user {user_id}: {e}")
 
 def _call(method, url, **kw):
     try:
@@ -89,7 +134,7 @@ def tokenmultiple(account_ids):
     for account_id in account_ids:
         token = None
         try:
-            rows = dbimp.select_rows("instagram", select="access_token,token_expire", filters={"account_id": account_id}) if account_id else None
+            rows = dbimp.select_rows(THREADS_TABLE_NAME, select="access_token,token_expire", filters={"account_id": account_id}) if account_id else None
             if not rows:
                 logger.error(f"no token found for account_id {account_id}")
             else:
@@ -98,7 +143,6 @@ def tokenmultiple(account_ids):
                     expire = datetime.fromisoformat(expire.replace("Z", "+00:00"))
                 if expire.tzinfo is None:
                     expire = expire.replace(tzinfo=timezone.utc)
-
                 if expire > datetime.now(timezone.utc) + timedelta(minutes=3):
                     token = rows[0]["access_token"]
                 else:
@@ -147,7 +191,7 @@ def is_iso_datetime(value):
         return False
 
 def refresh_threads_tokenww(expire, access, thread_user_id):
-    if not expire or not is_iso_datetime(expire) :  # caller does not know the expiry, take it from the db
+    if not expire or not is_iso_datetime(expire) :
         expire = datetime.now(timezone.utc).isoformat()
     return _refresh(expire, access, {"account_id": thread_user_id})
 
@@ -170,32 +214,49 @@ def add_post_jobs(threads_user_id, access_token, thread_id, typee, comment, mess
         except Exception as e:
             logger.error("unable to add the comment workflow for %s: %s", thread_id, e)
 
-def process_threads_carousel(access_tokens, threads_user_ids, items, text, publish_now, timee, comment, message, user_id):
-    thread_ids = []
-    for access_token, threads_user_id in zip(access_tokens, threads_user_ids):
+def _skipped(names, index):
+    return [{"account": skipped, "reason": "skipped after too many failures"} for skipped in names[index:]]
+
+def process_threads_carousel(names, access_tokens, threads_user_ids, items, text, publish_now, timee, comment, message, user_id):
+    uploaded = []
+    failedd = []
+    failures = 0
+    for index, (name, access_token, threads_user_id) in enumerate(zip(names, access_tokens, threads_user_ids)):
+        if failures >= MAX_FAILURE:
+            logger.error(f"max failure for the {user_id}")
+            failedd.extend(_skipped(names, index))
+            break
         creation_id = create_threads_carousel(access_token, threads_user_id, items, caption=text)
         if not creation_id:
             logger.error("failed to create carousel container for %s", threads_user_id)
+            failures += 1
+            failedd.append({"account": name, "reason": "failed to create the carousel"})
             continue
         if not wait_for_threads_container(access_token, creation_id, timeout=120):
             logger.error("carousel container %s failed to reach FINISHED state", creation_id)
+            failures += 1
+            failedd.append({"account": name, "reason": "carousel did not finish processing"})
             continue
         if not publish_now:
             try:
                 sccc.insert_time(threads_user_id, creation_id, timee, access_token)
-                thread_ids.append(creation_id)
+                uploaded.append(name)
             except Exception as e:
                 logger.error("unable to schedule carousel %s: %s", creation_id, e)
+                failures += 1
+                failedd.append({"account": name, "reason": f"unable to schedule: {e}"})
             continue
         thread_id = publish_threads_container(access_token, threads_user_id, creation_id)
         if not thread_id:
             logger.error("failed to publish carousel thread for %s", threads_user_id)
+            failures += 1
+            failedd.append({"account": name, "reason": "failed to publish the carousel"})
             continue
-        thread_ids.append(thread_id)
+        uploaded.append(name)
         add_post_jobs(threads_user_id, access_token, thread_id, "carousel1", comment, message)
-    return thread_ids
+    return uploaded, failedd
 
-def process_threads_text_posts(access_tokens, threads_user_ids, publish_now, timee, text, comment, message, user_id, tpyee, image_url=None, video_url=None):
+def process_threads_text_posts(names, access_tokens, threads_user_ids, publish_now, timee, text, comment, message, user_id, tpyee, image_url=None, video_url=None):
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(hours=72)
     tpyee = (tpyee or "text").lower()
@@ -208,42 +269,40 @@ def process_threads_text_posts(access_tokens, threads_user_ids, publish_now, tim
         deletefile_url = video_url
     else:
         media_id = None
-    later = (not publish_now) and timee > neww and timee < newww  # container would expire before posting so the job creates it later
-    thread_ids = []
-    Failed_one = 0
-    for access_token, threads_user_id in zip(access_tokens, threads_user_ids):
-        if Failed_one > MAX_FAILURE:
+    later = (not publish_now) and timee > neww and timee < newww
+    uploaded = []
+    failedd = []
+    failures = 0
+    for index, (name, access_token, threads_user_id) in enumerate(zip(names, access_tokens, threads_user_ids)):
+        if failures >= MAX_FAILURE:
             logger.error(f"max failure for the {user_id}")
+            failedd.extend(_skipped(names, index))
             break
         if not access_token :
             logger.error(f"no access token for the user {threads_user_id}")
+            failures += 1
+            failedd.append({"account": name, "reason": "no access token"})
             continue
         if later:
             try:
                 sccc.insert_post( user_id=threads_user_id, scheduled_time=timee, access_token=access_token, typeee=f"{tpyee}_later1", text1=f"{comment},1234,+++x{message}", text2=user_id, text3=text, media_id=media_id)
+                uploaded.append(name)
             except Exception as e:
-                Failed_one += 1
+                failures += 1
                 logger.error("unable to add the later job for %s: %s", threads_user_id, e)
+                failedd.append({"account": name, "reason": f"unable to schedule: {e}"})
             continue
         thread_id = _publish_threads_post(publish_now, timee, access_token, threads_user_id, tpyee, text=text, image_url=image_url if image_url else None, video_url=video_url if video_url else None)
         if not thread_id:
-            Failed_one += 1
+            failures += 1
+            failedd.append({"account": name, "reason": "failed to create or publish the post"})
             continue
-        thread_ids.append(thread_id)
-        if publish_now:  # a scheduled post only has a creation id, no thread id to fetch metrics / reply to yet
+        uploaded.append(name)
+        if publish_now:
             add_post_jobs(threads_user_id, access_token, thread_id, f"{tpyee}1", comment, message)
-    if not later : 
-        delete_file_id = dpp.extract_file_id(deletefile_url)
-        try : 
-            service = dpp.get_drive_service(user_id)
-        except Exception as e :
-            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-        if service :
-            try : 
-                dpp.deleteFile(service,delete_file_id)
-            except Exception as e :
-                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-    return thread_ids
+    if deletefile_url and (not later or not uploaded):
+        delete_drive_urls(user_id, [deletefile_url])
+    return uploaded, failedd
 
 def send_message(text, access_token, threads_user_id, reply_to_id=None):
     container_params = {"media_type": "TEXT", "text": text, "access_token": access_token}
@@ -253,7 +312,7 @@ def send_message(text, access_token, threads_user_id, reply_to_id=None):
     if container_resp.status_code != 200:
         return {"success": False, "error": container_resp.json(), "stage": "create_container"}
     creation_id = container_resp.json().get("id")
-    if not creation_id:     
+    if not creation_id:
         return {"success": False, "error": container_resp.json(), "stage": "no_creation_id"}
     publish_resp = session.post(f"{THREADS_API}/{threads_user_id}/threads_publish", params={"creation_id": creation_id, "access_token": access_token}, timeout=15)
     if publish_resp.status_code != 200:
@@ -300,7 +359,7 @@ def get_all_threads_media(access_token, account_id, page_size=100):
             break
         media.extend(data.get("data", []))
         url = data.get("paging", {}).get("next")
-        params = None  # 'next' already has all query params baked in
+        params = None
     return media
 
 def parse_datetime(value: str, require_tz: bool = True):
@@ -322,7 +381,7 @@ def get_threads_insights(access_token, media_ids, metric_types="views,likes,repl
         return media_id, {m["name"]: (m.get("values") or [{}])[0].get("value") for m in resp.get("data", [])}
     if not media_ids:
         return {}
-    with ThreadPoolExecutor(max_workers=5) as pool:  # was one call after another
+    with ThreadPoolExecutor(max_workers=5) as pool:
         return dict(pool.map(one, media_ids))
 
 def _publish_threads_post(publish, timee, access_token, threads_user_id, media_type, text, image_url=None, video_url=None):
@@ -420,7 +479,7 @@ def publish_threads_container(access_token, threads_user_id, creation_id):
     return resp.get("id") if resp else None
 
 def publish_threads_container_sc(access_token, threads_user_id, creation_id):
-    access_token = refresh_threads_tokenww(None, access_token, threads_user_id)  # old code threw the refreshed token away
+    access_token = refresh_threads_tokenww(None, access_token, threads_user_id)
     return publish_threads_container(access_token, threads_user_id, creation_id)
 
 def wait_for_threads_container(access_token, creation_id, timeout=30, interval=2):
@@ -458,46 +517,48 @@ def get_access_token_by_username(token, user_id, username):
     token_expiry = _aware(row["token_expire"])
     if not access_token or not token_expiry:
         return None, None, (jsonify({"error": "missing access_token"}), 400)
-    # threads has no refresh_token, the access token itself is refreshed (only when < 1 day left)
+    if token_expiry <= datetime.now(timezone.utc):
+        return None, None, (jsonify({"error": "threads token expired, please reconnect"}), 401)
     access_token = refresh_threads_token(token_expiry, access_token, token, user_id, username)
     return access_token, account_id, None
 
-def _authenticate(data, tokench=None):
-    token = data.get("token")
-    usernames = data.getlist("username") if hasattr(data, "getlist") else data.get("username")  # form or json
+def _authenticate(data, tokench):
+    usernames = data.getlist("username") if hasattr(data, "getlist") else data.get("username")
     if isinstance(usernames, str):
         usernames = [usernames]
     if not usernames or not isinstance(usernames, list):
-        return None, None, None, (jsonify({"error": "username is required"}), 400)
-    usernames = list(dict.fromkeys(usernames))  # same account twice would post twice
+        return None, None, None, (jsonify({"error": "username is required"}), 400), None, None
+    usernames = list(dict.fromkeys(usernames))
     text = data.get("text", "")
-    if tokench is None:
-        tokench = au.process(token=token)
     if not tokench["status"]:
-        return None, None, None, (jsonify({"status": "failed", "reason": tokench["reason"]}), 200)
+        return None, None, None, (jsonify({"status": "failed", "reason": tokench["reason"]}), 200), None, None
     user_id = tokench["user_id"]
     now = datetime.now(timezone.utc).isoformat()
     try:
         allowed = lmmm.checkk(tokench["token"], user_id, now, len(usernames))
     except Exception as e:
         logger.error("limit check failed for %s: %s", user_id, e)
-        return None, None, None, (jsonify({"error": "unable to check the limit"}), 500)
+        return None, None, None, (jsonify({"error": "unable to check the limit"}), 500), None, None
     if not allowed:
-        return None, None, None, (jsonify({"error": "limit has been reached"}), 400)
+        return None, None, None, (jsonify({"error": "limit has been reached"}), 400), None, None
     access_tokens = []
     threads_user_ids = []
+    names = []
+    skipped = []
     last_err = None
     for username in usernames:
         access_token, threads_user_id, err = get_access_token_by_username(tokench["token"], user_id, username)
         if err:
             logger.error("skipping %s for user %s", username, user_id)
             last_err = err
-            continue  # one bad account should not stop the others
+            skipped.append({"account": username, "reason": err[0].get_json().get("error", "token error")})
+            continue
         access_tokens.append(access_token)
         threads_user_ids.append(threads_user_id)
+        names.append(username)
     if not access_tokens:
-        return None, None, None, last_err
-    return access_tokens, threads_user_ids, text, None
+        return None, None, None, last_err, None, None
+    return access_tokens, threads_user_ids, text, None, names, skipped
 
 def _resolve_time(publish_now, timee_raw):
     if publish_now:
@@ -514,8 +575,7 @@ def _resolve_time(publish_now, timee_raw):
 
 @app.route("/auth/login", methods=["POST"])
 def threads_login():
-    body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
@@ -526,7 +586,12 @@ def threads_login():
     return jsonify({"auth_url": auth_url}) , 200
 
 def store_threads_account(token, user_id, access_token, username, account_id, timestamp, expire):
-    dbimp.update_rows( THREADS_TABLE_NAME, {"access_token": access_token, "timestamp": timestamp, "token_expire": expire, "username": username,  "account_id": account_id, }, filters={"id": user_id}, )
+    values = {"access_token": access_token, "timestamp": timestamp, "token_expire": expire, "username": username,  "account_id": account_id, }
+    existing = dbimp.select_rows(THREADS_TABLE_NAME, select="account_id", filters={"id": user_id, "account_id": account_id})
+    if existing:
+        dbimp.update_rows( THREADS_TABLE_NAME, values, filters={"id": user_id, "account_id": account_id}, )
+    else:
+        dbimp.insert_rows( THREADS_TABLE_NAME, {**values, "id": user_id} )
     dbimp.update_rows("users",{"threads":True},{"user_id":user_id})
 
 def clean(value):
@@ -582,11 +647,11 @@ def threads_callback():
     logger.info("threads account %s connected for user %s", username, user_id)
     return redirect(homepage or frontend or "/", code=302)
 
-@app.route("/posts-with-metrics", methods=["POST"])  # browsers cannot send a body with GET, POST works too
+@app.route("/posts-with-metrics", methods=["POST"])
 def posts_with_metrics():
     data = request.get_json(silent=True) or {}
     username = data.get("username")
-    token = data.get("token")
+    token = request.cookies.get("token")
     if not username or not token:
         return jsonify({"status": "failed"}), 400
     tokench = au.process(token=token)
@@ -611,113 +676,50 @@ def posts_with_metrics():
         combined.append({ "media_id": mid, "text": m.get("text"), "permalink": m.get("permalink"), "created_at": m.get("timestamp"), "media_url": m.get("media_url"), "metrics": insights.get(mid, {}),})
     return jsonify({"count": len(combined), "posts": combined}), 200
 
-def post_text(request, publish_now, comment, message, tokench, timee, typepost):
-    user_id = tokench["user_id"]
-    media_url = None
-    upload_tmp_path = None
-    if typepost in ("image", "video"):
-        files = request.files.getlist("file")
-        if len(files) != 1 or not files[0].filename:
-            logger.error(" exactly one file required (form-data field: file)")
-            return
-        uploaded_file = files[0]
-        uploaded_file.stream.seek(0, os.SEEK_END)
-        size = uploaded_file.stream.tell()
-        uploaded_file.stream.seek(0)
-        head = uploaded_file.stream.read(2048)
-        uploaded_file.stream.seek(0)
-        mime = magic.from_buffer(head, mime=True)
-        max_size = MAX_VIDEO_SIZE if typepost == "video" else MAX_IMAGE_SIZE
-        if size > max_size:
-            logger.error(f"file exceeds max size of {MAX_VIDEO_SIZE} bytes")
-            return
-        if mime not in ALLOWED_MIME_TYPES[typepost]:
-            logger.error(f"unsupported file type: {mime}")
-            return
-        try:
-            suffix = os.path.splitext(uploaded_file.filename)[1].lower() or ".mp4"
-            try:
-                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                    uploaded_file.save(tmp.name)
-                    upload_tmp_path = tmp.name
-            except Exception:
-                logger.exception("failed to save the tempfile for user %s", user_id)
-                logger.error("failed to process uploaded file")
-                os.remove(upload_tmp_path) if os.path.exists((upload_tmp_path)) else None
-                return 
-            if not media.process_video(upload_tmp_path,MAX_VIDEO_DURATION) and typepost == "video":
-                logger.error("unable to parse videos")
-                return
-            if not media.process_photo(upload_tmp_path) and typepost == "photo":
-                logger.error("unable to parse videos")
-                return
-            service = dpp.get_drive_service(user_id)
-            created_file, err = dpp.upload_path_to_drive(service,upload_tmp_path,os.path.basename(upload_tmp_path),mime,)
-            if err or not created_file:
-                logger.error("unable to upload the file to drive for user %s: %s", user_id, err)
-                logger.error("media upload failed")
-            media_url = created_file.get("webContentLink")
-            if not media_url:
-                logger.error("drive returned no webContentLink for user %s", user_id)
-                logger.error("media upload failed")
-        finally:
-            if upload_tmp_path and os.path.exists(upload_tmp_path):
-                os.remove(upload_tmp_path)
+def save_threads_file(typepost):
+    files = [f for f in request.files.getlist("file") if f.filename]
+    if len(files) != 1:
+        return None, None, "exactly one file required (form-data field: file)"
+    uploaded_file = files[0]
+    uploaded_file.stream.seek(0, os.SEEK_END)
+    size = uploaded_file.stream.tell()
+    uploaded_file.stream.seek(0)
+    head = uploaded_file.stream.read(2048)
+    uploaded_file.stream.seek(0)
+    mime = magic.from_buffer(head, mime=True)
+    if mime not in ALLOWED_MIME_TYPES[typepost]:
+        return None, None, f"unsupported file type: {mime}"
+    max_size = MAX_VIDEO_SIZE if typepost == "video" else MAX_IMAGE_SIZE
+    if size > max_size:
+        return None, None, f"file exceeds max size of {max_size} bytes"
+    suffix = os.path.splitext(uploaded_file.filename)[1].lower() or (".mp4" if typepost == "video" else ".jpg")
+    tmp_path = None
     try:
-        access_tokens, threads_user_ids, text, err = _authenticate(request.form, tokench)
-        if err:
-            logger.error("unable to get the access token for %s", user_id)
-        thread_ids = process_threads_text_posts(access_tokens,threads_user_ids,publish_now,timee,text,comment,message,user_id,typepost,media_url if typepost == "image" else None,media_url if typepost == "video" else None,)
-        logger.info("%s post done for %s, ids=%s", typepost, user_id, thread_ids)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp_path = tmp.name
+        uploaded_file.save(tmp_path)
+        if typepost == "video" and not media.process_video(tmp_path, MAX_VIDEO_DURATION):
+            cleanup_tmp([tmp_path])
+            return None, None, "unable to parse the video"
+        if typepost == "image" and not media.process_photo(tmp_path):
+            cleanup_tmp([tmp_path])
+            return None, None, "unable to parse the photo"
     except Exception:
-        logger.exception("unable to post the %s for %s", typepost, user_id)
+        cleanup_tmp([tmp_path])
+        logger.exception("failed to save the tempfile")
+        raise
+    return tmp_path, mime, None
 
-@app.route("/post/text", methods=["POST"])
-def post_threads_text():
-    data = request.get_json(silent=True) or {}
-    tokench = au.process(token=data.get("token"))
-    if not tokench["status"]:
-        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
-    publish_now = str(data.get("publish")).strip().lower() == "true"
-    timee, err = _resolve_time(publish_now, data.get("time"))
-    if err:
-        return err
-    executor.submit(post_text, request, publish_now, data.get("comment"), data.get("message"), tokench, timee,"text")
-    return jsonify({"success": True}), 200
-
-@app.route("/post/image", methods=["POST"])
-def post_threads_image():
-    data = request.form
-    tokench = au.process(token=data.get("token"))
-    if not tokench["status"]:
-        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
-    publish_now = str(data.get("publish")).strip().lower() == "true"
-    timee, err = _resolve_time(publish_now, data.get("time"))
-    if err:
-        return err
-    executor.submit(post_text, request, publish_now, data.get("comment"), data.get("message"), tokench, timee,"image")
-    return jsonify({"success": True}), 200
-
-@app.route("/post/video", methods=["POST"])
-def post_threads_video():
-    data = request.form
-    tokench = au.process(token=data.get("token"))
-    if not tokench["status"]:
-        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
-    publish_now = str(data.get("publish")).strip().lower() == "true"
-    timee, err = _resolve_time(publish_now, data.get("time"))
-    if err:
-        return err
-    executor.submit(post_text, request, publish_now, data.get("comment"), data.get("message"), tokench, timee,"video")
-    return jsonify({"success": True}), 200
-
-def post_carousel(access_tokens, threads_user_ids, text, publish_now, timee, comment, message, user_id):
-    files = request.files.getlist("file")
+def save_carousel_files():
+    files = [f for f in request.files.getlist("file") if f.filename]
     if not (2 <= len(files) <= 10):
-        logger.error("carousel needs between 2 and 10 files (form-data field: file)")
-    tmp_paths = []
+        return None, "carousel needs between 2 and 10 files (form-data field: file)"
+    saved = []
+    def fail(message):
+        cleanup_tmp([p for p, m, v in saved])
+        logger.warning("carousel validation failed: %s", message)
+        return None, message
     try:
-        validated = []  # (path, mime)
         for uploaded_file in files:
             uploaded_file.stream.seek(0, os.SEEK_END)
             size = uploaded_file.stream.tell()
@@ -725,89 +727,179 @@ def post_carousel(access_tokens, threads_user_ids, text, publish_now, timee, com
             head = uploaded_file.stream.read(2048)
             uploaded_file.stream.seek(0)
             mime = magic.from_buffer(head, mime=True)
-            if mime in ALLOWED_MIME_TYPES["image"] and size > MAX_IMAGE_SIZE and media.process_photo(path):
-                logger.error(f"image too large, max {MAX_IMAGE_SIZE}")
+            is_video = mime in ALLOWED_MIME_TYPES["video"]
+            if not is_video and mime not in ALLOWED_MIME_TYPES["image"]:
+                return fail(f"unsupported file type: {mime}")
+            if size > (MAX_VIDEO_SIZE if is_video else MAX_IMAGE_SIZE):
+                return fail(f"{'video' if is_video else 'image'} too large")
+            suffix = os.path.splitext(uploaded_file.filename or "")[1].lower() or (".mp4" if is_video else ".jpg")
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                path = tmp.name
+            saved.append((path, mime, is_video))
+            uploaded_file.save(path)
+            if is_video and not media.process_video(path, MAX_VIDEO_DURATION):
+                return fail("unable to parse a video")
+            if not is_video and not media.process_photo(path):
+                return fail("unable to parse a photo")
+        return saved, None
+    except Exception:
+        cleanup_tmp([p for p, m, v in saved])
+        logger.exception("carousel validation crashed")
+        raise
+
+def post_media_job(random_uuid, typepost, names, skipped, access_tokens, threads_user_ids, text, publish_now, timee, comment, message, user_id, tmp_path, mime):
+    try:
+        media_url = None
+        if tmp_path:
+            service = dpp.get_drive_service(user_id)
+            created_file, err = dpp.upload_path_to_drive(service, tmp_path, os.path.basename(tmp_path), mime)
+            media_url = created_file.get("webContentLink") if created_file else None
+            if err or not media_url:
+                logger.error("drive upload failed for user %s: %s", user_id, err)
+                job_failed(random_uuid, f"drive upload failed: {err or 'no download link returned'}")
                 return
-            if mime in ALLOWED_MIME_TYPES["video"] and media.process_video(path,MAX_VIDEO_DURATION):
-                if size > MAX_VIDEO_SIZE:
-                    logger.error(f"video too large, max {MAX_VIDEO_SIZE}")
-                    return
-            suffix = os.path.splitext(uploaded_file.filename or "")[1].lower()
-            try:
-                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                    tmp_paths.append(tmp.name)     
-                    uploaded_file.save(tmp.name)
-                    path = tmp.name
-            except Exception:
-                logger.exception("failed to save tempfile for user %s", user_id)
-                logger.error("failed to process uploaded file")
-                for p in tmp_paths:
-                    if os.path.exists(p):
-                        os.remove(p)
-                return
-            validated.append((path, mime))
+        uploaded, failedd = process_threads_text_posts(names, access_tokens, threads_user_ids, publish_now, timee, text, comment, message, user_id, typepost, media_url if typepost == "image" else None, media_url if typepost == "video" else None)
+        logger.info("%s post done for %s, uploaded=%s", typepost, user_id, uploaded)
+        _finish(random_uuid, uploaded, skipped + failedd, publish_now)
+    except Exception as e:
+        logger.exception("unable to post the %s for %s", typepost, user_id)
+        job_failed(random_uuid, f"job crashed: {e}")
+    finally:
+        cleanup_tmp([tmp_path])
+
+def _start_post(typepost, data):
+    tokench = au.process(token=request.cookies.get("token"))
+    if not tokench["status"]:
+        return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
+    publish_now = str(data.get("publish")).strip().lower() == "true"
+    timee, err = _resolve_time(publish_now, data.get("time"))
+    if err:
+        return err
+    if typepost == "text" and not (data.get("text") or "").strip():
+        return jsonify({"error": "text is required"}), 400
+    random_uuid = new_job_id()
+    tmp_path = None
+    mime = None
+    if typepost in ("image", "video"):
+        try:
+            tmp_path, mime, error = save_threads_file(typepost)
+        except Exception:
+            job_failed(random_uuid, "failed to process the uploaded file")
+            return jsonify({"success": False, "job_id": random_uuid, "error": "failed to process the uploaded file"}), 500
+        if error:
+            job_failed(random_uuid, error)
+            return jsonify({"success": False, "job_id": random_uuid, "error": error}), 400
+    access_tokens, threads_user_ids, text, err, names, skipped = _authenticate(data, tokench)
+    if err:
+        cleanup_tmp([tmp_path])
+        return err
+    set_processing(random_uuid)
+    try:
+        executor.submit(post_media_job, random_uuid, typepost, names, skipped, access_tokens, threads_user_ids, text, publish_now, timee, data.get("comment"), data.get("message"), tokench["user_id"], tmp_path, mime)
+    except Exception:
+        logger.exception("failed to queue the %s post for user %s", typepost, tokench["user_id"])
+        cleanup_tmp([tmp_path])
+        job_failed(random_uuid, "could not queue the job")
+        return jsonify({"success": False, "job_id": random_uuid, "error": "could not queue the job, try again"}), 503
+    return jsonify({"success": True, "job_id": random_uuid}), 200
+
+@app.route("/post/text", methods=["POST"])
+def post_threads_text():
+    data = request.get_json(silent=True) or {}
+    return _start_post("text", data)
+
+@app.route("/post/image", methods=["POST"])
+def post_threads_image():
+    return _start_post("image", request.form)
+
+@app.route("/post/video", methods=["POST"])
+def post_threads_video():
+    return _start_post("video", request.form)
+
+def post_carousel(random_uuid, names, skipped, access_tokens, threads_user_ids, text, publish_now, timee, comment, message, user_id, saved):
+    uploaded_files = []
+    try:
         service = dpp.get_drive_service(user_id)
         media_urls = []
-        file_ids = []
-        for path, mime in validated:
+        items = []
+        for path, mime, is_video in saved:
             created_file, err = dpp.upload_path_to_drive(service, path, os.path.basename(path), mime)
             media_url = created_file.get("webContentLink") if created_file else None
-            file_id = created_file.get("id")
+            file_id = created_file.get("id") if created_file else None
             if err or not media_url or not file_id:
                 logger.error("drive upload failed for user %s: %s", user_id, err)
-                for p, file in zip(tmp_paths, file_ids):
-                    if os.path.exists(p):
-                        os.remove(p)
-                    dpp.delete_file_id(service ,file)
-                return  
-            file_ids.append(file_ids)
+                for uploaded_id in uploaded_files:
+                    dpp.deleteFile(service, uploaded_id)
+                job_failed(random_uuid, f"drive upload failed: {err or 'no download link returned'}")
+                return
+            uploaded_files.append(file_id)
             media_urls.append(media_url)
-    finally:
-        for p in tmp_paths:
-            try:
-                os.remove(p)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.warning("could not remove temp file %s", p)
-    try:
+            items.append({"type": "VIDEO" if is_video else "IMAGE", "url": media_url})
+        cleanup_tmp([p for p, m, v in saved])
         now = datetime.now(timezone.utc)
-        if not publish_now and now + timedelta(hours=24) < timee < now + timedelta(hours=72):
-            combi = json.dumps({"comment": comment, "message": message})  # instead of the delimiter hack
-            sccc.insert_post(user_id=json.dumps(threads_user_ids),schedled_time=timee,access_token="",typeee="carousal_later1",text1=combi,text2=user_id,text3=text,media_id=json.dumps(media_urls),)
+        later = (not publish_now) and now + timedelta(hours=24) < timee < now + timedelta(hours=72)
+        if later:
+            combi = json.dumps({"comment": comment, "message": message})
+            try:
+                sccc.insert_post(user_id=json.dumps(threads_user_ids),scheduled_time=timee,access_token="",typeee="carousal_later1",text1=combi,text2=user_id,text3=text,media_id=json.dumps(media_urls),)
+            except Exception as e:
+                logger.exception("unable to schedule the carousel for %s", user_id)
+                delete_drive_urls(user_id, media_urls)
+                job_failed(random_uuid, f"unable to schedule: {e}")
+                return
             logger.info("carousel job added for %s accounts of user %s", len(threads_user_ids), user_id)
-        thread_ids = process_threads_carousel(access_tokens, threads_user_ids, media_urls, text,publish_now, timee, comment, message, user_id,)
-        logger.info("carousel done for %s, ids=%s", user_id, thread_ids)
-        try : 
-            service = dpp.get_drive_service(user_id)
-        except Exception as e :
-            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-        if service :
-            for media_url in media_urls :
-                delete_file_id = dpp.extract_file_id(media_url)
-                try : 
-                    dpp.deleteFile(service,delete_file_id)
-                except Exception as e :
-                    logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-    except Exception:
+            job_done(random_uuid, names, skipped, state="scheduled")
+            return
+        uploaded, failedd = process_threads_carousel(names, access_tokens, threads_user_ids, items, text, publish_now, timee, comment, message, user_id)
+        logger.info("carousel done for %s, uploaded=%s", user_id, uploaded)
+        delete_drive_urls(user_id, media_urls)
+        _finish(random_uuid, uploaded, skipped + failedd, publish_now)
+    except Exception as e:
         logger.exception("carousel post failed for %s", user_id)
-        logger.error("carousel post failed")
+        job_failed(random_uuid, f"job crashed: {e}")
+    finally:
+        cleanup_tmp([p for p, m, v in saved])
 
 @app.route("/post/carousel", methods=["POST"])
 def post_threads_carousel():
     data = request.form
-    tokench = au.process(token=data.get("token"))
+    tokench = au.process(token=request.cookies.get("token"))
     if not tokench["status"]:
         return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
-    access_tokens, threads_user_ids, text, err = _authenticate(data, tokench)
-    if err:
-        return err
     publish_now = str(data.get("publish")).strip().lower() == "true"
     timee, terr = _resolve_time(publish_now, data.get("time"))
     if terr:
         return terr
-    executor.submit(post_carousel, access_tokens, threads_user_ids, text, publish_now, timee, data.get("comment"), data.get("message"), tokench["user_id"])  # carousel can take minutes, so not in the request
-    return jsonify({"success": "added"}), 200
+    random_uuid = new_job_id()
+    try:
+        saved, error = save_carousel_files()
+    except Exception:
+        job_failed(random_uuid, "failed to process the uploaded files")
+        return jsonify({"success": False, "job_id": random_uuid, "error": "failed to process the uploaded files"}), 500
+    if error:
+        job_failed(random_uuid, error)
+        return jsonify({"success": False, "job_id": random_uuid, "error": error}), 400
+    access_tokens, threads_user_ids, text, err, names, skipped = _authenticate(data, tokench)
+    if err:
+        cleanup_tmp([p for p, m, v in saved])
+        return err
+    set_processing(random_uuid)
+    try:
+        executor.submit(post_carousel, random_uuid, names, skipped, access_tokens, threads_user_ids, text, publish_now, timee, data.get("comment"), data.get("message"), tokench["user_id"], saved)
+    except Exception:
+        logger.exception("failed to queue the carousel for user %s", tokench["user_id"])
+        cleanup_tmp([p for p, m, v in saved])
+        job_failed(random_uuid, "could not queue the job")
+        return jsonify({"success": False, "job_id": random_uuid, "error": "could not queue the job, try again"}), 503
+    return jsonify({"success": "added", "job_id": random_uuid}), 200
+
+@app.route("/post/status/<job_id>", methods=["GET"])
+@limiter.limit("60 per minute")
+def post_status(job_id):
+    data = dbimp.cache.get(job_id)
+    if data is None:
+        return jsonify({"status": False, "state": "unknown", "error": "job not found or expired"}), 404
+    return jsonify(data), 200
 
 if __name__ == "__main__":
     app.run(debug=os.environ.get("FLASK_DEBUG") == "1", port=5000)
