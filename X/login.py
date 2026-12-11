@@ -58,7 +58,7 @@ DURATION = 139
 MEDIA_DIR = "/media"
 FFMPEG_THREADS = 2
 NICE_LEVEL = "10"
-RESULT_TTL = 3600
+RESULT_TTL = 300
 MAX_PROCESS_WAIT = 120
 session = requests.Session()
 

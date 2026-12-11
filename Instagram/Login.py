@@ -16,7 +16,6 @@ import Drive.dep as dpp
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import authnew as au
-from moviepy import VideoFileClip
 import Instagram.upload as uploadd
 from dotenv import load_dotenv
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
@@ -57,7 +56,7 @@ MEDIA_DIR = "/media"
 FFMPEG_THREADS = 2
 NICE_LEVEL = "10"
 MAX_FAILURES = 3
-RESULT_TTL = 3600
+RESULT_TTL = 300
 session = requests.Session()
 
 def parse_datetime(value: str, require_tz: bool = True):
@@ -70,13 +69,6 @@ def parse_datetime(value: str, require_tz: bool = True):
     if require_tz and dt.tzinfo is None:
         return None
     return dt
-
-def get_duration(file_path):
-    ext = os.path.splitext(file_path)[1].lower()
-    if ext in IMAGE_EXTENSIONS:
-        return 1
-    with VideoFileClip(file_path) as video:
-        return video.duration
 
 def is_video_file(filename):
     return filename.lower().endswith(VIDEO_EXTENSIONS)
@@ -109,7 +101,6 @@ def get_files_and_validate(request, media_type):
     total_size = 0
     def fail(message):
         logger.warning(f"{media_type} validation failed: {message}")
-        cleanup_tmp([f["path"] for f in tmp_files])
         return err(message)
     try:
         for uf in uploaded_files:
@@ -132,21 +123,16 @@ def get_files_and_validate(request, media_type):
                 tmp_path = tmp.name
             tmp_files.append({"path": tmp_path, "filename": uf.filename, "mimetype": mime})
             uf.save(tmp_path)
-            duration = None
-            if video:
-                try:
-                    duration = get_duration(tmp_path)
-                except Exception:
-                    logger.exception("get_duration failed")
-                    return fail("could not read video duration")
             if media_type == "reel":
+                duration = media.process_video(tmp_path,MAX_REEL_SECONDS)
                 if not video :
                     return fail("reel must be a video")
-                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) or not media.process_video(tmp_path , MAX_REEL_SECONDS):
+                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) or not duration:
                     return fail("reel failed size/duration validation")
             elif media_type == "story":
+                duration = media.process_video(tmp_path,MAX_STORY_SECONDS)
                 if video:
-                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS) or not media.process_video(tmp_path , MAX_STORY_SECONDS):
+                    if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS) or not duration:
                         return fail("story failed size/duration validation")
                 elif size > PHOTO_SIZE:
                     return fail("story photo exceeds max size")
@@ -159,8 +145,10 @@ def get_files_and_validate(request, media_type):
                     return fail("carousel item exceeds max size")
                 if not video and not media.process_photo(tmp_path):
                     return fail("unable to parse photo")
-                if video and (duration > MAX_STORY_SECONDS or not media.process_video(tmp_path , MAX_STORY_SECONDS)):
-                    return fail("carousel video exceeds max duration")
+                if video :
+                    duration = media.process_video(tmp_path,MAX_STORY_SECONDS)
+                    if duration > MAX_STORY_SECONDS or not duration:
+                        return fail("carousel video exceeds max duration")
             sizes.append(size)
             durations.append(duration)
             is_video.append(video)

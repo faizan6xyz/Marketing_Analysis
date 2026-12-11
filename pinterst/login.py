@@ -1,6 +1,7 @@
 import magic
 import database.UserDB as dbimp
 import os
+import uuid
 import base64
 import requests
 import logging
@@ -35,7 +36,6 @@ if not frontend:
 CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "Request-ID"])
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 serializer = URLSafeTimedSerializer(app.secret_key)
-app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # means 50 MB is the maximum request size it could have 
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 PINTEREST_TABLE_NAME = "pinterest"
 PINTEREST_APP_ID = os.environ.get("PINTEREST_APP_ID")
@@ -57,7 +57,7 @@ MEDIA_DIR = "/media"
 FFMPEG_THREADS = 2
 NICE_LEVEL = "10"
 max_size = 100 * 1024 * 1024
-app.config["MAX_CONTENT_LENGTH"] = max_size + 1024 * 1024  # reject oversized bodies early
+app.config["MAX_CONTENT_LENGTH"] = max_size + 1024 * 1024
 METRIC_TYPES = "IMPRESSION,SAVE,PIN_CLICK,OUTBOUND_CLICK,ENGAGEMENT,USER_FOLLOW"
 HTTP_TIMEOUT = 10
 UPLOAD_TIMEOUT = 120
@@ -66,7 +66,20 @@ VIDEO_PROCESS_TIMEOUT = 180
 VIDEO_POLL_INTERVAL = 2
 REFRESH_MARGIN = timedelta(minutes=5)
 STORY_REPEAT_DAYS = 7
-session = requests.Session()    
+RESULT_TTL = 300
+session = requests.Session()
+
+def new_job_id():
+    return str(uuid.uuid4())
+
+def set_processing(random_uuid):
+    dbimp.cache.set(random_uuid, {"status": None, "state": "processing"}, ex=300)
+
+def job_failed(random_uuid, error):
+    dbimp.cache.set(random_uuid, {"status": False, "state": "failed", "error": str(error)}, ex=RESULT_TTL)
+
+def job_done(random_uuid, uploaded, failed, state="published"):
+    dbimp.cache.set(random_uuid, {"status": True, "state": state, "uploaded": uploaded, "failed": failed}, ex=RESULT_TTL)
 
 def _utcnow():
     return datetime.now(timezone.utc)
@@ -226,23 +239,32 @@ def _authenticate(data, tokench):
         try:
             usernames = json.loads(usernames[0])
         except ValueError:
-            return None , (jsonify({"error": "username is not the list"}),400) , None , None
+            return None , (jsonify({"error": "username is not the list"}),400) , None , None , None , None
     if not usernames:
-        return None, (jsonify({"error": "username is required"}), 400) , None , None
+        return None, (jsonify({"error": "username is required"}), 400) , None , None , None , None
     if not isinstance(usernames, list):
-        return None , (jsonify({"error": "username is not the list"}),400) , None , None
+        return None , (jsonify({"error": "username is not the list"}),400) , None , None , None , None
     usernames = list(dict.fromkeys(u.strip() for u in usernames if isinstance(u, str) and u.strip()))
     if not usernames:
-        return None, (jsonify({"error": "username is required"}), 400) , None , None
+        return None, (jsonify({"error": "username is required"}), 400) , None , None , None , None
     access_tokens = []
     account_ids = []
+    names = []
+    skipped = []
+    last_err = None
     for username in usernames :
         access_token, err ,account_id= get_access_token_by_username(tokench["token"], tokench["user_id"], username)
         if err:
-            return None,  err , None , None
+            logger.error(f"skipping {username} for user {tokench['user_id']}")
+            last_err = err
+            skipped.append({"account": username, "reason": err[0].get_json().get("error", "token error")})
+            continue
         access_tokens.append(access_token)
         account_ids.append(account_id)
-    return access_tokens,  None, account_ids , tokench["user_id"]
+        names.append(username)
+    if not access_tokens:
+        return None, last_err, None, None, None, None
+    return access_tokens,  None, account_ids , tokench["user_id"], names, skipped
 
 def _limit_ok(tokench, count):
     return lmmm.checkk(tokench["token"], tokench["user_id"], _utcnow().isoformat(), count)
@@ -275,7 +297,7 @@ def _create_image_pin(access, board_id, title, description, photo_bytes, content
         return {"status": "posted", "pin_id": resp.json().get("id")}
     except requests.HTTPError as e:
         logger.error(f"failed upload for the pin {resp} , {e}")
-        return _failed(None, e)
+        return _failed(resp, e)
     except requests.RequestException as e:
         logger.error(f"failed upload for the pin {resp} , {e}")
         return _failed(None, e)
@@ -342,21 +364,19 @@ def post_late(account_id , title, description, board_id,  typee ,drive_file_id):
     if not tmp_path:
         logger.error(f"post_late: unable to download drive file {drive_file_id}")
         return False
-    try:
-        dpp.deleteFile(service, drive_file_id)
-    except Exception as e:
-        logger.error(f"downloaded {drive_file_id} but failed to delete it from drive: {e}")
     results = []
-    failed_one = 0
     try:
         photo_bytes = None
         if typee == "photo":
             with open(tmp_path, "rb") as fh:
                 photo_bytes = fh.read()
-        for acc_id in account_ids:
-            if failed_one > MAX_FAILURE :
+        failed_one = 0
+        for index, acc_id in enumerate(account_ids):
+            if failed_one >= MAX_FAILURE :
                 logger.error(f"failed post later due to max failure limit from user {user_id}, passed ones are : {results}")
-                return False
+                for skipped in account_ids[index:]:
+                    results.append({"account": skipped, "status": "failed", "error": "skipped after too many failures"})
+                break
             access = get_fresh_token_for_account(acc_id)
             if not access:
                 failed_one +=1
@@ -367,127 +387,185 @@ def post_late(account_id , title, description, board_id,  typee ,drive_file_id):
                 res = _create_image_pin(access, board_id, title, description, photo_bytes, mimetype)
             else:
                 res = _create_video_pin(access, board_id, title, description, tmp_path)
-            res["account"] = acc_id 
+            res["account"] = acc_id
             if res["status"] != "posted":
                 failed_one +=1
                 logger.error(f"post_late: {typee} pin failed for account {acc_id}: {res.get('error')}")
             results.append(res)
+        if results and all(r["status"] == "posted" for r in results):
+            try:
+                dpp.deleteFile(service, drive_file_id)
+            except Exception as e:
+                logger.error(f"posted but failed to delete {drive_file_id} from drive: {e}")
+        return results
     except Exception:
         logger.exception("post_late crashed")
         return False
     finally:
-        dpp.deleteFile(service ,drive_file_id)
         _remove_quietly(tmp_path)
-    return results
 
 def _schedule_pin(access_token, title, description, board_id, timee, user_id, file_path, mimetype, account_id, typeee):
-    service = dpp.get_drive_service(user_id)
-    drive_file_id, err = dpp.upload_path_to_drive(service, file_path, os.path.basename(file_path), mimetype)
-    if err is not None or not drive_file_id:
-        logger.error(f"drive upload failed for user {user_id}: {err}")
-        return [{"account": account_id, "status": "failed", "error": f"drive upload failed: {err}"}]
-    sccc.insert_post( user_id=json.dumps(account_id), scheduled_time=timee, access_token="", typeee=typeee, text1=title, text2=description , text3=board_id, media_id=drive_file_id, )
-    return [{"account": account_id, "status": "scheduled", "scheduled_time": timee.isoformat()}]
+    def failed(reason):
+        return [{"account": a, "status": "failed", "error": reason} for a in account_id]
+    drive_file_id = None
+    service = None
+    try:
+        service = dpp.get_drive_service(user_id)
+        created_file, err = dpp.upload_path_to_drive(service, file_path, os.path.basename(file_path), mimetype)
+        drive_file_id = created_file.get("id") if created_file else None
+        if err or not drive_file_id:
+            logger.error(f"drive upload failed for user {user_id}: {err}")
+            return failed(f"drive upload failed: {err}")
+        sccc.insert_post( user_id=json.dumps(account_id), scheduled_time=timee, access_token="", typeee=typeee, text1=title, text2=description , text3=board_id, media_id=drive_file_id, )
+    except Exception as e:
+        logger.exception(f"unable to schedule the pin for user {user_id}")
+        if service and drive_file_id:
+            try:
+                dpp.deleteFile(service, drive_file_id)
+            except Exception:
+                logger.exception("could not delete drive file after schedule failure")
+        return failed(f"unable to schedule: {e}")
+    return [{"account": a, "status": "scheduled", "scheduled_time": timee.isoformat()} for a in account_id]
+
+def _post_to_all(access_token, account_id, user_id, post_one):
+    results = []
+    failed_one = 0
+    for index, (access, acc_id) in enumerate(zip(access_token, account_id)):
+        if failed_one >= MAX_FAILURE :
+            logger.error(f"failed post due to max failure limit from user {user_id} , passed ones are : {results}")
+            for skipped in account_id[index:]:
+                results.append({"account": skipped, "status": "failed", "error": "skipped after too many failures"})
+            break
+        res = post_one(access)
+        res["account"] = acc_id
+        if res["status"] != "posted":
+            failed_one +=1
+            logger.error(f"pin failed for account {acc_id}: {res.get('error')}")
+        results.append(res)
+    return results
 
 def create_pinterest_video_pin_full(access_token, board_id, title, description, file_path,publish_now,timee,account_id,user_id,typeee,mimetype ,timeout=VIDEO_PROCESS_TIMEOUT ):
     if not publish_now :
         return _schedule_pin(access_token, title, description, board_id, timee, user_id, file_path, mimetype, account_id, typeee)
-    results = []
-    failed_one = 0
-    for access, acc_id in zip(access_token, account_id):
-        if failed_one > MAX_FAILURE :
-            logger.error(f"failed post later due to max failure limit from user {user_id} , passed ones are : {results}")
-            return False
-        res = _create_video_pin(access, board_id, title, description, file_path, timeout)
-        if res["status"] != "posted":
-            failed_one +=1
-            logger.error(f"video pin failed for account {acc_id}: {res.get('error')}")
-        res["account"] = acc_id  
-        results.append(res)
-    return results
+    return _post_to_all(access_token, account_id, user_id, lambda access: _create_video_pin(access, board_id, title, description, file_path, timeout))
 
 def upload_pin_from_file(access_token, title, board_id, publish_now, timee, user_id, upload_tmp_path, mimetype, account_id, typeee,description=""):
     if not publish_now:
         return _schedule_pin(access_token, title, description, board_id, timee, user_id, upload_tmp_path, mimetype, account_id, typeee)
     with open(upload_tmp_path, "rb") as fh:
         photo_bytes = fh.read()
-    results = []
-    failed_one = 0
-    for access, acc_id in zip(access_token, account_id):
-        if failed_one > MAX_FAILURE :
-            logger.error(f"failed post later due to max failure limit from user {user_id} , passed ones are : {results}")
-            return False
-        res = _create_image_pin(access, board_id, title, description, photo_bytes, mimetype)
-        if res["status"] != "posted":
-            failed_one +=1
-            logger.error(f"video pin failed for account {acc_id}: {res.get('error')}")
-        res["account"] = acc_id 
-        results.append(res)
-    return results
+    return _post_to_all(access_token, account_id, user_id, lambda access: _create_image_pin(access, board_id, title, description, photo_bytes, mimetype))
 
-def _finish(results, publish_now, access_tokens, kind, user_id=None):
-    if not publish_now:
-        for r in results:
-            if r["status"] == "failed":
-                logger.error(f"scheduling {kind} failed for user {user_id}: {r.get('error')}")
-        return
-    for res, access_token in zip(results, access_tokens):
-        if res["status"] != "posted":
-            logger.error(f"{kind} post failed for account {res.get('account')} user {user_id}: {res.get('error')}")
-            continue
-        logger.info(f"{kind} posted for account {res['account']} pin {res.get('pin_id')}")
-        if res.get("pin_id"):
-            try:
-                pin_query(res["account"], access_token, res["pin_id"], kind)
-            except Exception:
-                logger.exception(f"pin_query scheduling failed for {res['account']}")
-
-def upload_pin_job(kind, access_tokens, title, description, board_id, publish_now, timee, user_id, account_ids,mime_prefix, suffix_default, size_limit, check_video):
-    files = request.files.get("file")
-    if not files or files.filename == "":
-        logger.error(f"a {mime_prefix} file is required")
-        return
-    f = files[0]
-    tmp_path = None
-    files.stream.seek(0, os.SEEK_END)
-    size = files.stream.tell()
-    files.stream.seek(0)
-    head = files.stream.read(2048)
-    files.stream.seek(0)
-    mime = magic.from_buffer(head, mime=True)
-    if mime not in ALLOWED_MIME_TYPES[kind]:
-        logger.error(f"unsupported file type: {mime}")
-        return 
-    if size > size_limit:
-        logger.error(f"unsupported file type: {mime}")
-        return 
-    try:
-        suffix = os.path.splitext(f.filename or "")[1] or suffix_default
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp_path = tmp.name
-            f.save(tmp_path)
-        if check_video:
-            if not media.process_photo(tmp_path) and kind == "photo" :
-                logger.error(f"failed to parse the photo {mime}")
-                return 
-        else :
-            if not media.process_video(tmp_path,DURATION) and kind == "video" :
-                logger.error(f"failed to parse the videos {mime}")
-                return 
-    except Exception:
-        logger.exception(f"failed to queue {kind} upload for user {user_id}")
-        _remove_quietly(tmp_path)
-        return
-    try:
-        if kind == "pin_photo":
-            results = upload_pin_from_file(access_tokens, title, board_id, publish_now, timee, user_id, tmp_path, f.mimetype, account_ids, "Pin_photo_later", description)
+def _summarize(random_uuid, results, names, account_ids, access_tokens, skipped, publish_now, kind, user_id):
+    name_of = dict(zip(account_ids, names))
+    token_of = dict(zip(account_ids, access_tokens))
+    uploaded = []
+    failedd = list(skipped)
+    for res in results:
+        acc_id = res.get("account")
+        name = name_of.get(acc_id, acc_id)
+        if res["status"] in ("posted", "scheduled"):
+            uploaded.append(name)
+            logger.info(f"{kind} {res['status']} for account {acc_id} pin {res.get('pin_id')}")
+            if res["status"] == "posted" and res.get("pin_id"):
+                try:
+                    pin_query(acc_id, token_of.get(acc_id), res["pin_id"], kind)
+                except Exception:
+                    logger.exception(f"pin_query scheduling failed for {acc_id}")
         else:
-            results = create_pinterest_video_pin_full(access_tokens, board_id, title, description, tmp_path, publish_now, timee, account_ids, user_id, "Pin_video_later", f.mimetype)
-        _finish(results, publish_now, access_tokens, kind, user_id)
-    except Exception:
+            logger.error(f"{kind} failed for account {acc_id} user {user_id}: {res.get('error')}")
+            failedd.append({"account": name, "reason": res.get("error") or "failed"})
+    if not uploaded:
+        job_failed(random_uuid, "posting failed for every account: " + "; ".join(f"{f['account']} ({f['reason']})" for f in failedd))
+        return
+    job_done(random_uuid, uploaded, failedd, state="published" if publish_now else "scheduled")
+
+def upload_pin_job(random_uuid, kind, names, skipped, access_tokens, title, description, board_id, publish_now, timee, user_id, account_ids, tmp_path, mime):
+    try:
+        if kind == "photo":
+            results = upload_pin_from_file(access_tokens, title, board_id, publish_now, timee, user_id, tmp_path, mime, account_ids, "Pin_photo_later", description)
+        else:
+            results = create_pinterest_video_pin_full(access_tokens, board_id, title, description, tmp_path, publish_now, timee, account_ids, user_id, "Pin_video_later", mime)
+        _summarize(random_uuid, results, names, account_ids, access_tokens, skipped, publish_now, kind, user_id)
+    except Exception as e:
         logger.exception(f"{kind} upload job crashed for user {user_id} accounts {account_ids}")
+        job_failed(random_uuid, f"job crashed: {e}")
     finally:
         _remove_quietly(tmp_path)
+
+def save_pin_file(kind):
+    files = [f for f in request.files.getlist("file") if f.filename]
+    if len(files) != 1:
+        return None, None, "exactly one file required (form-data field: file)"
+    f = files[0]
+    f.stream.seek(0, os.SEEK_END)
+    size = f.stream.tell()
+    f.stream.seek(0)
+    head = f.stream.read(2048)
+    f.stream.seek(0)
+    mime = magic.from_buffer(head, mime=True)
+    if mime not in ALLOWED_MIME_TYPES["image" if kind == "photo" else "video"]:
+        return None, None, f"unsupported file type: {mime}"
+    if size > (image_size if kind == "photo" else max_size):
+        return None, None, "file exceeds max size"
+    suffix = os.path.splitext(f.filename or "")[1] or (".jpg" if kind == "photo" else ".mp4")
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp_path = tmp.name
+        f.save(tmp_path)
+        if kind == "photo" and not media.process_photo(tmp_path):
+            logger.error(f"failed to parse the photo {mime}")
+            _remove_quietly(tmp_path)
+            return None, None, "failed to parse the photo"
+        if kind == "video" and not media.process_video(tmp_path, DURATION):
+            logger.error(f"failed to parse the video {mime}")
+            _remove_quietly(tmp_path)
+            return None, None, "failed to parse the video"
+    except Exception:
+        _remove_quietly(tmp_path)
+        logger.exception(f"failed to save the {kind} file")
+        raise
+    return tmp_path, mime, None
+
+def _start_pin(kind):
+    data = request.form
+    tokench, err = _get_tokench(data)
+    if err:
+        return err
+    publish_now, timee, err = _parse_schedule(data)
+    if err:
+        return err
+    title = data.get("title")
+    description = data.get("description", "")
+    board_id = data.get("board_id")
+    if not board_id:
+        return jsonify({"error": "board_id is required"}), 400
+    random_uuid = new_job_id()
+    try:
+        tmp_path, mime, error = save_pin_file(kind)
+    except Exception:
+        job_failed(random_uuid, "failed to process the uploaded file")
+        return jsonify({"success": False, "job_id": random_uuid, "error": "failed to process the uploaded file"}), 500
+    if error:
+        job_failed(random_uuid, error)
+        return jsonify({"success": False, "job_id": random_uuid, "error": error}), 400
+    access_tokens ,err , account_ids , user_id, names, skipped = _authenticate(data, tokench)
+    if err:
+        _remove_quietly(tmp_path)
+        return err
+    if not _limit_ok(tokench, len(account_ids)):
+        _remove_quietly(tmp_path)
+        return jsonify({"error": "limit has been reached"}) ,400
+    set_processing(random_uuid)
+    try:
+        executor.submit(upload_pin_job, random_uuid, kind, names, skipped, access_tokens, title, description, board_id, publish_now, timee, user_id, account_ids, tmp_path, mime)
+    except Exception:
+        logger.exception(f"failed to queue the upload for {kind} pin for {names} from the user {user_id}")
+        _remove_quietly(tmp_path)
+        job_failed(random_uuid, "could not queue the job")
+        return jsonify({"success": False, "job_id": random_uuid, "error": "could not queue the job, try again"}), 503
+    return jsonify({"success": "added", "job_id": random_uuid}), 200
 
 def generate_pkce_pair():
     code_verifier = secrets.token_urlsafe(64)[:128]
@@ -615,53 +693,19 @@ def pins_with_metrics():
 
 @app.route("/post/photo", methods=["POST"])
 def post_to_pinterest_photo():
-    data = request.form
-    tokench, err = _get_tokench(data)
-    if err:
-        return err
-    publish_now, timee, err = _parse_schedule(data)
-    if err:
-        return err
-    title = data.get("title")
-    description = data.get("description", "")
-    board_id = data.get("board_id")
-    access_tokens ,err , account_ids , user_id = _authenticate(data, tokench)
-    if err:
-        return err
-    if not board_id:
-        return jsonify({"error": "board_id is required"}), 400
-    if not _limit_ok(tokench, len(account_ids)):
-        return jsonify({"error": "limit has been reached"}) ,400
-    try:
-        executor.submit(upload_pin_job, "photo", access_tokens, title, description, board_id, publish_now, timee, tokench["user_id"],account_ids, "image", ".jpg", image_size, False)
-    except Exception:
-        logger.exception(f"failed to queue the upload for photo pin for {data.getlist("username")} from the user {user_id}")
-    return jsonify({"success": "added"}), 200
+    return _start_pin("photo")
 
 @app.route("/post/video", methods=["POST"])
 def post_to_pinterest_video():
-    data = request.form
-    tokench, err = _get_tokench(data)
-    if err:
-        return err
-    publish_now, timee, err = _parse_schedule(data)
-    if err:
-        return err
-    title = data.get("title")
-    description = data.get("description", "")
-    board_id = data.get("board_id")
-    access_tokens ,err , account_ids , user_id = _authenticate(data, tokench)
-    if err:
-        return err
-    if not board_id:
-        return jsonify({"error": "board_id is required"}), 400
-    if not _limit_ok(tokench, len(account_ids)):
-        return jsonify({"error": "limit has been reached"}) ,400
-    try :
-        executor.submit(upload_pin_job, "video", access_tokens, title, description, board_id, publish_now, timee, tokench["user_id"], account_ids,"video", ".mp4", max_size, True)
-    except Exception:
-        logger.exception(f"failed to queue the upload for video pin for {data.getlist("username")} from the user {user_id}")
-    return jsonify({"success": "added"}), 200
+    return _start_pin("video")
+
+@app.route("/post/status/<job_id>", methods=["GET"])
+@limiter.limit("60 per minute")
+def post_status(job_id):
+    data = dbimp.cache.get(job_id)
+    if data is None:
+        return jsonify({"status": False, "state": "unknown", "error": "job not found or expired"}), 404
+    return jsonify(data), 200
 
 if __name__ == "__main__":
     app.run(debug=os.environ.get("FLASK_ENV") == "development", port=5000)
