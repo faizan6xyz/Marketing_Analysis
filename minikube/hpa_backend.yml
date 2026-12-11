@@ -11,7 +11,7 @@ spec:
     kind: StatefulSet                # changed from Deployment
     name: backend
   minReplicas: 3
-  maxReplicas: 7
+  maxReplicas: 6
   metrics:
     - type: Resource
       resource:
@@ -27,14 +27,14 @@ spec:
           averageUtilization: 100
   behavior:
     scaleUp:
-      stabilizationWindowSeconds: 2
+      stabilizationWindowSeconds: 1
       selectPolicy: Max
       policies:
         - type: Percent
           value: 100
           periodSeconds: 60
         - type: Pods
-          value: 2
+          value: 1
           periodSeconds: 60
     scaleDown:
       stabilizationWindowSeconds: 300
