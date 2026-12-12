@@ -585,7 +585,7 @@ def threads_login():
     auth_url = THREADS_AUTH_URL + "?" + urlencode(params)
     return jsonify({"auth_url": auth_url}) , 200
 
-def store_threads_account(token, user_id, access_token, username, account_id, timestamp, expire):
+def store_threads_account( user_id, access_token, username, account_id, timestamp, expire):
     values = {"access_token": access_token, "timestamp": timestamp, "token_expire": expire, "username": username,  "account_id": account_id, }
     existing = dbimp.select_rows(THREADS_TABLE_NAME, select="account_id", filters={"id": user_id, "account_id": account_id})
     if existing:
@@ -612,12 +612,6 @@ def threads_callback():
     user_id = state_data.get("user_id")
     if not user_id:
         return jsonify({"error": "invalid state payload"}), 400
-    expiry_ts = datetime.now(timezone.utc) + timedelta(hours=1)
-    try:
-        token = au.jsonspoof(user_id=user_id, timestamp=expiry_ts)
-    except Exception as e:
-        logger.error("unable to build the session token for %s: %s", user_id, e)
-        return jsonify({"error": "internal error"}), 500
     short_resp = _call("post", THREADS_TOKEN_URL, data={ "client_id": THREADS_APP_ID, "client_secret": THREADS_APP_SECRET, "grant_type": "authorization_code", "redirect_uri": THREADS_REDIRECT_URI, "code": code, },) or {}
     short_lived_token = short_resp.get("access_token")
     threads_user_id = short_resp.get("user_id")
@@ -640,7 +634,7 @@ def threads_callback():
     timestamp = datetime.now(timezone.utc).isoformat()
     expire = expire_time.isoformat()
     try:
-        store_threads_account(token, user_id, access_token, username, account_id, timestamp, expire)
+        store_threads_account( user_id, access_token, username, account_id, timestamp, expire)
     except Exception as e:
         logger.error("threads account store failed for user %s: %s", user_id, e)
         return jsonify({"error": "token stored failed to save"}), 500

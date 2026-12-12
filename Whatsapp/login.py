@@ -25,7 +25,7 @@ STATE_MAX_AGE = 600  # seconds
 @app.route("/auth/login",methods=["POST"])
 def whatsapp_login():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"] :
         return jsonify({"status": "failed" , "reason": tokench["reason"]}) , 403
@@ -41,7 +41,7 @@ def whatsapp_login():
 def clean(value):
     return (value or "").split("#", 1)[0].strip()
 
-def store_whatsapp_account(token, user_id, access_token, phone_no, account_id, timestamp, expire):
+def store_whatsapp_account( user_id, access_token, phone_no, account_id, timestamp, expire):
     dbimp.update_rows(TABLE_NAME,{"access_token": access_token,"timestamp": timestamp ,"token_expire": expire ,"account_id": account_id ,"phone_no": phone_no,},filters={"id": user_id},)
     dbimp.update_rows( "users", {"whatsapp": True}, {"user_id": user_id})
 
@@ -87,11 +87,9 @@ def instagram_callback():
     phone_number_id = numbers[0].get("id")
     display_number = numbers[0].get("display_phone_number")
     times = datetime.now(timezone.utc).isoformat()
-    expiry_ts = datetime.now(timezone.utc) + timedelta(hours=1)
-    token = au.jsonspoof(user_id=user_id, timestamp=expiry_ts)
     expp = expire_time.isoformat()
     try:
-        store_whatsapp_account(token, user_id, long_token, display_number, phone_number_id, times, expp)
+        store_whatsapp_account( user_id, long_token, display_number, phone_number_id, times, expp)
     except Exception as e:
         return jsonify({"error": "token stored failed to save", "details": str(e)}), 500
     return redirect(homepage, code=302)

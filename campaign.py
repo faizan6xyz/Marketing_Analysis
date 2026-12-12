@@ -317,7 +317,7 @@ def _publish_whatsapp(token, user_id, account_id, targets, names, campaign_name,
 @limiter.limit("5 per minute")
 def campaign():
     data = request.get_json(silent=True) or request.form.to_dict()
-    token = data.get("token")
+    token = request.cookies.get("token")
     if not token:
         raise BadRequest("'token' is required")
     platform = data.get("platform")

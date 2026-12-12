@@ -307,8 +307,7 @@ def _start_job(typeofpost, usernames, rows_by_username, tokench, post_fn, token)
 @app.route("/auth/login", methods=["POST"])
 @limiter.limit("10 per minute")
 def instagram_login():
-    body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
@@ -319,7 +318,7 @@ def instagram_login():
     logger.info(f"instagram login url issued for user {user_id}")
     return jsonify({"auth_url": auth_url}) , 200
 
-def store_instagram_account(token, user_id, access_token, username, account_id, timestamp, expire):
+def store_instagram_account(user_id, access_token, username, account_id, timestamp, expire):
     dbimp.insert_rows( TABLE_NAME,{"access_token": access_token, "timestamp": timestamp, "token_expire": expire,"username": username, "account_id": account_id,"id": user_id},)
     dbimp.update_rows( "users", {"instagram": True}, {"user_id": user_id})
 
@@ -357,9 +356,8 @@ def instagram_callback():
         logger.exception("instagram request failed")
         return jsonify({"error": "instagram request failed", "details": str(e)}), 502
     now = datetime.now(timezone.utc)
-    db_token = au.jsonspoof(user_id=user_id, timestamp=now + timedelta(hours=1))
     try:
-        store_instagram_account(db_token, user_id, long_token, about.get("username"), about.get("id"),now.isoformat(), (now + timedelta(seconds=seconds)).isoformat(),)
+        store_instagram_account( user_id, long_token, about.get("username"), about.get("id"),now.isoformat(), (now + timedelta(seconds=seconds)).isoformat(),)
     except Exception as e:
         logger.exception("failed to save instagram token")
         return jsonify({"error": "failed to save token", "details": str(e)}), 500
@@ -371,7 +369,7 @@ def instagram_callback():
 def get_instagram_posts():
     body = request.get_json(silent=True) or {}
     account_id = body.get("account_id")
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"success": False, "message": "token_invalid"}), 400
@@ -403,7 +401,7 @@ def get_instagram_posts():
 def story():
     body = request.form
     usernames = body.getlist("account_id")
-    token = body.get("token")
+    token = request.cookies.get("token")
     if not usernames:
         return jsonify({"error": "at least one username is required"}), 400
     if not token:
@@ -427,7 +425,7 @@ def story():
 def photo():
     body = request.form
     usernames = body.getlist("account_id")
-    token = body.get("token")
+    token = request.cookies.get("token")
     caption = body.get("caption", "")
     comment = body.get("comment") or ""
     message = body.get("message") or ""
@@ -457,7 +455,7 @@ def photo():
 def video():
     body = request.form
     usernames = body.getlist("account_id")
-    token = body.get("token")
+    token = request.cookies.get("token")
     caption = body.get("caption", "")
     comment = body.get("comment") or ""
     message = body.get("message") or ""
@@ -487,7 +485,7 @@ def video():
 def carousel():
     body = request.form
     usernames = body.getlist("account_id")
-    token = body.get("token")
+    token = request.cookies.get("token")
     caption = body.get("caption", "")
     comment = body.get("comment") or ""
     message = body.get("message") or ""
@@ -527,7 +525,7 @@ def insight():
     is_story = body.get("is_story")
     media_id = body.get("media_id")
     account_id = body.get("account_id")
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"success": False, "message": "token_invalid"}), 400

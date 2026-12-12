@@ -224,8 +224,8 @@ def get_access_token_by_username(token, user_id, username):
         return None, (jsonify({"error": "pinterest token expired, please reconnect"}), 401) , None
     return refreshed, None , account_id
 
-def _get_tokench(data):
-    token = data.get("token")
+def _get_tokench(request):
+    token = request.cookies.get("token")
     if not token or not isinstance(token, str):
         return None, (jsonify({"error": "'token' is required"}), 400)
     tokench = au.process(token=token)
@@ -530,7 +530,7 @@ def save_pin_file(kind):
 
 def _start_pin(kind):
     data = request.form
-    tokench, err = _get_tokench(data)
+    tokench, err = _get_tokench(request)
     if err:
         return err
     publish_now, timee, err = _parse_schedule(data)
@@ -575,7 +575,7 @@ def generate_pkce_pair():
 
 @app.route("/auth/login", methods=["POST"])
 def pinterest_login():
-    token = request.args.get("token") or (request.get_json(silent=True) or {}).get("token")
+    token = request.cookies.get("token")
     tokench, err = _get_tokench({"token": token})
     if err:
         return err
@@ -663,8 +663,8 @@ def pinterest_callback():
 @app.route("/pins-with-metrics", methods=["POST"])
 def pins_with_metrics():
     data = request.get_json(silent=True) or {}
-    username = request.args.get("username") or data.get("username")
-    token = request.args.get("token") or data.get("token")
+    username = data.get("username") 
+    token = request.cookies.get("token")
     if not username or not token :
         return jsonify({"status":"failed"}) , 400
     tokench, err = _get_tokench({"token": token})

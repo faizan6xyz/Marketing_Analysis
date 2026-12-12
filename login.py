@@ -91,7 +91,7 @@ def signup():
 @app.route("/details", methods=["POST"])
 def details():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": False, "reason": tokench["reason"]}), 401
@@ -110,7 +110,7 @@ def details():
 @app.route("/check", methods=["POST"])
 def check_status():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": False, "reason": tokench["reason"]}), 401
@@ -128,7 +128,7 @@ def check_status():
 @app.route("/vrify", methods=["POST"])
 def check_accounts():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": False, "reason": tokench["reason"]}), 402
@@ -165,7 +165,7 @@ def check_accounts():
 @app.route("/limit", methods=["POST"])
 def limit():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": False, "reason": tokench["reason"]}), 402
@@ -185,7 +185,7 @@ def health():
 def submit_complaint():
     body = request.get_json(silent=True) or {}
     complaint = body.get("complaint")
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token)
     if not tokench["status"]:
         return jsonify({"status": False, "reason": tokench["reason"]}), 401
@@ -205,7 +205,7 @@ def update_workflow():
     id_ = body.get("id")
     comment = body.get("comment")
     message = body.get("message")
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token)
     if not tokench["status"]:
         return jsonify({"status": False, "reason": tokench["reason"]}), 401

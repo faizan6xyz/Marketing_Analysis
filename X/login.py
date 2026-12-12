@@ -354,7 +354,7 @@ def refresh_x_token(token,user_id, account_id, refresh_token):
 @app.route("/auth/login",methods=["POST"])
 def x_login():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
         return jsonify({"status": "failed", "reason": tokench["reason"]}), 403
@@ -369,7 +369,7 @@ def x_login():
 def clean(value):
     return (value or "").split("#", 1)[0].strip()
 
-def store_x_account(token, user_id, access_token, username, account_id, timestamp, expire,refresh_token):
+def store_x_account(user_id, access_token, username, account_id, timestamp, expire,refresh_token):
     values = { "access_token": access_token, "refresh_token": refresh_token, "timestamp": timestamp, "token_expire": expire, "username": username, "account_id": account_id, }
     existing = dbimp.select_rows(TABLE_NAME, select="account_id", filters={"id": user_id, "account_id": account_id})
     if existing:
@@ -394,8 +394,6 @@ def x_callback():
     code_verifier = state_data.get("code_verifier")
     if not user_id or not code_verifier:
         return jsonify({"error": "invalid state payload"}), 400
-    expiry_ts = datetime.now(timezone.utc) + timedelta(hours=1)
-    token = au.jsonspoof(user_id=user_id, timestamp=expiry_ts)
     basic_auth = base64.b64encode(f"{X_CLIENT_ID}:{X_CLIENT_SECRET}".encode()).decode()
     try:
         token_resp = session.post( TOKEN_URL, headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Basic {basic_auth}"}, data={ "grant_type": "authorization_code", "code": code, "redirect_uri": X_REDIRECT_URI, "code_verifier": code_verifier, "client_id": X_CLIENT_ID,  }, timeout=10, ).json()
@@ -419,7 +417,7 @@ def x_callback():
     timestamp = datetime.now(timezone.utc).isoformat()
     expire = expire_time.isoformat()
     try:
-        store_x_account(token, user_id, access_token, username, account_id, timestamp, expire,refresh_token)
+        store_x_account( user_id, access_token, username, account_id, timestamp, expire,refresh_token)
     except Exception as e:
         logger.exception(f"failed to store the x account for the user {user_id}")
         return jsonify({"error": "token stored failed to save", "details": str(e)}), 500
@@ -526,7 +524,7 @@ def _check_schedule(publish_now, timee):
 @limiter.limit("3 per minute")
 def post_to_x_text():
     data = request.get_json(silent = True) or {}
-    token = data.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     access_token, text, err, account_id, names = _authenticate(data,tokench)
     if err:
@@ -578,7 +576,7 @@ def tweet_job(random_uuid, names, text, account_id, access_token, analytic_bool)
 @limiter.limit("3 per minute")
 def post_to_x_photo():
     data = request.form
-    token = data.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     access_token, text, err, account_id, names = _authenticate(data, tokench)
     if err:
@@ -661,7 +659,7 @@ def tweet_photo(random_uuid, tokench, publish_now, names, access_token, account_
 @limiter.limit("3 per minute")
 def post_to_x_video():
     data = request.form
-    token = data.get("token")
+    token = request.cookies.get("token")
     tokench = au.process(token=token)
     access_token, text, err, account_id, names = _authenticate(data, tokench)
     if err:
@@ -744,7 +742,7 @@ def post_status(job_id):
 @limiter.limit("10 per minute")
 def fetch_x_post_analytics():
     data = request.get_json(silent=True) or {}
-    token = data.get("token")
+    token = request.cookies.get("token")
     username = data.get("name")
     tokench = au.process(token=token)
     if not tokench["status"]:
