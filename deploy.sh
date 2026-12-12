@@ -39,7 +39,7 @@ retry() {
 for cmd in minikube kubectl podman base64 sed; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd" >&2; exit 1; }
 done
-required_files=( .env schema.sql pg_hba.conf minikube/namespace.yml minikube/db_read_service.yml minikube/db_write_service.yml  minikube/pv.yml minikube/db1_state.yml minikube/db2_state.yml minikube/db3_state.yml minikube/backend_service.yml minikube/hpa_backend.yml minikube/stateful_backend.yml minikube/backendnetwrok.yml minikube/ingress.yaml minikube/ingresswebhook.yml )
+required_files=( .env schema.sql pg_hba.conf minikube/namespace.yml minikube/db_read_service.yml minikube/db_write_service.yml minikube/pv.yml minikube/db1_state.yml minikube/db2_state.yml minikube/db3_state.yml minikube/service_backend.yml minikube/hpa_backend.yml minikube/stateful_backend.yml minikube/netwrok_backend.yml minikube/ingress_backend.yaml minikube/stateful_cache.yml minikube/service_cache.yml)
 for f in "${required_files[@]}"; do
   [[ -f "$f" ]] || { echo "Missing required file: $f" >&2; exit 1; }
 done
@@ -72,8 +72,8 @@ AUTH_B64="$(printf '%s:%s' "$GH_USER" "$GH_PAT" | base64 | tr -d '\n')"
 unset GH_PAT AUTH_B64
 kubectl create secret generic ghcr-secret --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$TMP/.dockerconfigjson" -n "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 ( umask 077
-  sed -E -e '/^[[:space:]]*(#|$)/d' -e 's/^[[:space:]]*export[[:space:]]+//' -e "s/^([A-Za-z_][A-Za-z0-9_]*)=([\"'])(.*)\2\$/\1=\3/" .env > "$TMP/clean.env" )
-kubectl create secret generic env-shit --from-env-file="$ENV_FILE" -n "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+  sed -E -e '/^[[:space:]]*(#|$)/d' -e 's/^[[:space:]]*export[[:space:]]+//' -e "s/^([A-Za-z_][A-Za-z0-9_]*)=([\"'])(.*)\2\$/\1=\3/" "$ENV_FILE" > "$TMP/clean.env" )
+kubectl create secret generic env-shit --from-env-file="$TMP/clean.env" -n "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 kubectl create configmap db-config -n "$NAMESPACE" --from-file=schema.sql=schema.sql --from-file=pg_hba.conf=pg_hba.conf --dry-run=client -o yaml | kubectl apply -f -
 echo "Deploying primary database..."
 kubectl apply -f minikube/db1_state.yml
@@ -87,13 +87,13 @@ kubectl apply -f minikube/db3_state.yml
 wait_for_pod "$DB2_POD" 180
 wait_for_pod "$DB3_POD" 180
 echo "Replicas are ready"
-kubectl apply -f minikube/backend_service.yml
-kubectl apply -f minikube/hpa_backend.yml
+kubectl apply -f minikube/service_backend.yml
 kubectl apply -f minikube/stateful_backend.yml
-kubectl apply -f minikube/backendnetwrok.yml
+kubectl apply -f minikube/hpa_backend.yml
+kubectl apply -f minikube/netwrok_backend.yml
 echo "Waiting for backend..."
 kubectl rollout status statefulset/backend -n "$NAMESPACE" --timeout=180s
-retry 5 kubectl apply -f minikube/ingress.yaml
+retry 5 kubectl apply -f minikube/ingress_backend.yaml
 echo
 echo "Deployment completed!"
 kubectl get pods -n "$NAMESPACE" -o wide
@@ -103,4 +103,4 @@ cat <<'EOF'
 NOTE: with the rootless podman driver the ingress is not reachable on the node IP
 from the host. Run `minikube tunnel` in another terminal, or use:
   kubectl port-forward -n ingress-nginx svc/ingress-nginx-controller 8080:80
-EOF
+EOF 
