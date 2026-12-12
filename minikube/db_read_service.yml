@@ -36,6 +36,12 @@ spec:
         - podSelector:
             matchLabels:
               app: backend
+        - podSelector:
+            matchLabels:
+              app: webhook
+        - podSelector:
+            matchLabels:
+              app: payment
       ports:
         - protocol: TCP
           port: 5432        

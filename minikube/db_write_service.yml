@@ -38,6 +38,12 @@ spec:
               app: backend
         - podSelector:
             matchLabels:
+              app: webhook
+        - podSelector:
+            matchLabels:
+              app: payment
+        - podSelector:
+            matchLabels:
               app: postgres
               primary: "false"
       ports:
