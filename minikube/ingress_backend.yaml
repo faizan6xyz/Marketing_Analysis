@@ -35,9 +35,7 @@ spec:
           - { path: /x,         pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
           - { path: /whatsapp,  pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
           - { path: /threads,   pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
-          - { path: /razorpay,  pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
           - { path: /pinterest, pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
-          - { path: /paypal,    pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
           - { path: /instagram, pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
           - { path: /gmail,     pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }
           - { path: /drive,     pathType: Prefix, backend: { service: { name: backend-service, port: { number: 5000 } } } }

@@ -1,0 +1,33 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nginx-ingress
+  namespace: leo-social
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # Route straight to pod IPs (this is already the default, kept for clarity)
+    nginx.ingress.kubernetes.io/service-upstream: "false"
+    nginx.ingress.kubernetes.io/load-balance: "ewma"
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/session-cookie-name: "route"
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "3600"
+    nginx.ingress.kubernetes.io/session-cookie-secure: "true"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "Lax"
+    nginx.ingress.kubernetes.io/proxy-next-upstream: "error timeout http_502 http_503"
+    nginx.ingress.kubernetes.io/proxy-next-upstream-tries: "3"
+    nginx.ingress.kubernetes.io/limit-rps: "5"
+    nginx.ingress.kubernetes.io/proxy-body-size: "200m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "500"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "100"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.yourdomain.com
+      secretName: app-tls
+  rules:
+    - host: api.yourdomain.com
+      http:
+        paths:
+          - { path: /razorpay,  pathType: Prefix, payment: { service: { name: payment-service, port: { number: 5000 } } } }
+          - { path: /paypal,    pathType: Prefix, payment: { service: { name: payment-service, port: { number: 5000 } } } }
