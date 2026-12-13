@@ -8,9 +8,6 @@ from Whatsapp.new import ( VERIFY_TOKEN, TABLE_NAME , log,  is_valid_signature, 
 import database.UserDB as dbimp
 import Drive.dep as dp
 from flask_cors import CORS
-from dotenv import load_dotenv
-load_dotenv()
-BASE_URL = ""
 logger = logging.getLogger("whatapp_webhook_api")
 app = Flask(__name__)
 frontend = os.environ.get("front_end")

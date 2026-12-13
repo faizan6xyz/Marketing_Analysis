@@ -5,8 +5,6 @@ import time
 import logging
 from datetime import datetime, timedelta, timezone
 import database.UserDB as dbimp
-from dotenv import load_dotenv
-load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("rate_limit")
 from psycopg2 import sql

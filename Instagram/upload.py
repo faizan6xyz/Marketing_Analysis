@@ -8,8 +8,6 @@ import Instagram.schedule_video as sccc
 import database.UserDB as dbimp
 from datetime import datetime, timezone,timedelta
 from urllib.parse import urlparse
-from dotenv import load_dotenv
-load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ig_post")
 GRAPH_VERSION = "v25.0"

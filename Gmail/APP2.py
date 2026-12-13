@@ -10,8 +10,6 @@ import authnew as au
 from googleapiclient.discovery import build
 from flask_cors import CORS
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from dotenv import load_dotenv
-load_dotenv()
 app = Flask(__name__)
 app.url_map.strict_slashes = False  # avoids slash redirects on preflight
 frontend = os.environ.get("front_end")

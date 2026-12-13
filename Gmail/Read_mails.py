@@ -14,10 +14,8 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 import requests
 from datetime import datetime, timezone
-from dotenv import load_dotenv
 TABLE_NAME = "gmail"
 import logging
-load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("gmail_client")
 BASE_URL = os.environ.get("BASE_URL")

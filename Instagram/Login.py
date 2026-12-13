@@ -17,9 +17,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import authnew as au
 import Instagram.upload as uploadd
-from dotenv import load_dotenv
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-load_dotenv()
 import logging
 executor = ThreadPoolExecutor(max_workers=2)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

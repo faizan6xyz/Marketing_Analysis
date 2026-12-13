@@ -1,6 +1,5 @@
 import json
 import os
-from dotenv import load_dotenv
 from flask import Flask, request, jsonify , url_for
 from flask_cors import CORS
 import csv
@@ -13,7 +12,6 @@ from authlib.integrations.flask_client import OAuth
 import logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("drive_api")
-load_dotenv()
 app = Flask(__name__)
 frontend = os.environ.get("front_end")
 CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "Request-ID"])
@@ -109,7 +107,6 @@ def details():
 
 @app.route("/check", methods=["POST"])
 def check_status():
-    body = request.get_json(silent=True) or {}
     token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
@@ -131,7 +128,7 @@ def check_accounts():
     token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
-        return jsonify({"status": False, "reason": tokench["reason"]}), 402
+        return jsonify({"status": False, "reason": tokench["reason"]}), 402 
     user_id = tokench["user_id"]
     if not user_id:
         return jsonify({"status": False, "reason": "Invalid user_id"}), 401
@@ -164,7 +161,6 @@ def check_accounts():
 
 @app.route("/limit", methods=["POST"])
 def limit():
-    body = request.get_json(silent=True) or {}
     token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:

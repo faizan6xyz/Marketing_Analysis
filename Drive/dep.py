@@ -23,8 +23,6 @@ import hmac
 import tempfile
 import authnew as au
 import re
-from dotenv import load_dotenv
-load_dotenv()
 app = Flask(__name__)
 frontend = os.environ.get("front_end")
 homepage = os.environ.get("homepage")

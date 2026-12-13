@@ -9,8 +9,6 @@ import logging
 import pinterst.login as pin
 import Drive.dep as dpp
 import youtube.login as you
-from dotenv import load_dotenv
-load_dotenv()
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from psycopg2 import sql

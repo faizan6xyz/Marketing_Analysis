@@ -23,8 +23,6 @@ import limit as lmmm
 import authnew as au
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from concurrent.futures import ThreadPoolExecutor
-from dotenv import load_dotenv
-load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("pinterest_api")
 app = Flask(__name__)

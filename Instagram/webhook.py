@@ -3,8 +3,6 @@ import os
 import hmac
 import hashlib
 from datetime import datetime, timezone, timedelta
-from dotenv import load_dotenv
-load_dotenv()
 from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify
 import database.UserDB as dbimp

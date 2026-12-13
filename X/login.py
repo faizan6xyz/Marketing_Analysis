@@ -12,7 +12,6 @@ import requests
 from urllib.parse import urlencode
 import  logging
 import magic
-from moviepy import VideoFileClip
 import tempfile
 from flask_cors import CORS
 from flask import Flask, redirect ,request,  jsonify
@@ -24,8 +23,6 @@ from concurrent.futures import ThreadPoolExecutor
 import authnew as au
 import limit as lmmm
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from dotenv import load_dotenv
-load_dotenv()
 app = Flask(__name__)
 frontend = os.environ.get("front_end")
 homepage = os.environ.get("homepage")
@@ -146,10 +143,6 @@ def upload_video(access_token, file_bytes, mime_type="video/mp4"):
             logger.error(f"video processing failed: {processing}")
             return None
     return media_id
-
-def get_video_duration(file_path):
-    with VideoFileClip(file_path) as video:
-        return video.duration
 
 def create_tweet_with_media(access_token, text, media_ids):
     resp = session.post( "https://api.twitter.com/2/tweets", headers={ "Authorization": f"Bearer {access_token}", "Content-Type": "application/json", }, json={ "text": text or "", "media": {"media_ids": media_ids}, }, )
@@ -464,13 +457,6 @@ def save_files(uploaded_files, media_type):
             tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": mime})
             uploaded_file.save(tmp_path)
             if media_type == "video":
-                try:
-                    duration = get_video_duration(tmp_path)
-                except Exception:
-                    logger.exception("get_video_duration failed")
-                    return fail("could not read video duration")
-                if duration > DURATION:
-                    return fail("video exceeds max duration")
                 if not media.process_video(tmp_path,DURATION):
                     return fail("failed to parse the video")
             if media_type == "photo" and not media.process_photo(tmp_path):

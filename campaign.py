@@ -6,7 +6,6 @@ import re
 import tempfile
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from dotenv import load_dotenv
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_limiter import Limiter
@@ -18,7 +17,6 @@ import Gmail.Read_mails as gc
 import Instagram.schedule_video as sccc
 import limit as lmmm
 import Whatsapp.new as whatt
-load_dotenv()
 # common mime types that can be send in the whatsapp and the gmail 
 SHARED_MIME_TYPES = {"application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-powerpoint","application/vnd.openxmlformats-officedocument.presentationml.presentation","text/plain","image/jpeg","image/png", "audio/aac","audio/amr","audio/mpeg","audio/mp4","audio/ogg", "video/mp4","video/3gpp",}
 SHARED_EXTENSIONS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".jpg", ".jpeg", ".png", ".aac", ".amr", ".mp3", ".m4a", ".ogg", ".opus", ".mp4", ".3gp"}

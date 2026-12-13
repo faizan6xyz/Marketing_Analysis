@@ -12,14 +12,12 @@ from urllib.parse import urlparse
 from datetime import datetime, timezone
 import authnew as au
 import requests
-from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
-load_dotenv()
 import database.UserDB as dbimp
 
 def _now():

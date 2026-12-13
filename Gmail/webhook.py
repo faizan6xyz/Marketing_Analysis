@@ -8,10 +8,8 @@ from email.utils import parseaddr
 import Drive.dep as dpp
 import Instagram.schedule_video as sccc
 from flask import Flask,request, jsonify
-from dotenv import load_dotenv
 import os 
 import threading
-load_dotenv()
 _write_lock = threading.Lock()
 logger = logging.getLogger("gmail_webhook_api")
 app = Flask(__name__)

@@ -26,8 +26,6 @@ import authnew as au
 import Drive.dep as dpp
 from concurrent.futures import ThreadPoolExecutor
 import logging
-from dotenv import load_dotenv
-load_dotenv()
 YOUTUBE_SCOPES = [ "https://www.googleapis.com/auth/youtube.upload","https://www.googleapis.com/auth/youtube.readonly","https://www.googleapis.com/auth/drive.readonly","https://www.googleapis.com/auth/yt-analytics.readonly",]
 CLIENT_SECRETS_FILE = "client_secret.json"
 BASE_URL = os.environ.get("BASE_URL")

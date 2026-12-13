@@ -9,10 +9,8 @@ import authnew as au
 from flask_cors import CORS
 from flask import Flask, request, jsonify, render_template
 from werkzeug.exceptions import HTTPException
-from dotenv import load_dotenv
 import requests
 import database.UserDB as dbimp
-load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("payment")
 app = Flask(__name__)
