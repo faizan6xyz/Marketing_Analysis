@@ -40,7 +40,7 @@ def process(token):
     if now > token_time and now - token_time < timedelta(hours=1):
         time = datetime.now(timezone.utc) + timedelta(minutes=20)
         token_new = jsonspoof(user_id=user_id , timestamp=time)
-        return {"status" : True , "token" : token_new , "user_id":user_id }
+        return {"status" : True , "token" : token_new , "user_id":user_id , "expired" : True }
     if now > token_time and now - token_time >= timedelta(hours=2):
         return {"status" : False, "reason" : "token expired"}
-    return {"status" : True , "token" : token , "user_id":user_id }
+    return {"status" : True , "token" : token , "user_id":user_id ,"expired" : True}

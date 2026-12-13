@@ -22,6 +22,13 @@ oauth.register( name="google", client_id=os.environ.get("GOOGLE_CLIENT_ID"), cli
 def _err(message, code, **extra):
     return jsonify({"status": False, "error": message, **extra}), code
 
+def _set_token(user_id, payload, code=200):
+    created_at = datetime.now(timezone.utc) + TOKEN_TTL
+    token = au.jsonspoof(user_id=user_id, timestamp=created_at)
+    resp = jsonify(payload)
+    resp.set_cookie( "token", token, max_age=int(TOKEN_TTL.total_seconds()), httponly=True, secure=True, samesite="None", path="/", )
+    return resp, code
+
 def all_values(rows, key):
     if not rows:
         return []
@@ -63,9 +70,7 @@ def login():
         return jsonify({"error": "invalid credentials", "detail": str(e)}), 401
     if not user_id:
         return jsonify({"error": "invalid credentials"}), 401
-    created_at = datetime.now(timezone.utc) + TOKEN_TTL
-    token = au.jsonspoof(user_id=user_id, timestamp=created_at)
-    return jsonify({"Token": token}), 200
+    return _set_token(user_id, {"status": True})
 
 @app.route("/signup", methods=["POST"])
 def signup():
@@ -75,16 +80,33 @@ def signup():
     if not mail or not passw:
         return jsonify({"error": "email and password are required"}), 400
     try:
-        user_id = dbimp.add_new_user(email=mail,password=passw)
+        user_id = dbimp.add_new_user(email=mail, password=passw)
     except Exception as e:
         return jsonify({"error": "signup failed", "detail": str(e)}), 400
     if not user_id :
         return jsonify({"error": "invalid credentials"}), 401
     if user_id == "exist" :
         return jsonify({"error": "User Already exist "}), 401
-    created_at = datetime.now(timezone.utc) + TOKEN_TTL 
-    token = au.jsonspoof(user_id=user_id, timestamp=created_at)
-    return jsonify({"Token": token}), 200
+    return _set_token(user_id, {"status": True})
+
+@app.route("/check", methods=["POST"])
+def check_status():
+    token = request.cookies.get("token")
+    tokench = au.process(token=token)
+    if not tokench["status"]:
+        return jsonify({"status": False, "reason": tokench["reason"]}), 401
+    user_id = tokench["user_id"]
+    if not user_id:
+        return jsonify({"status": False, "reason": "Invalid user_id"}), 401
+    try:
+        data = dbimp.select_rows( "users", select="user_id", filters={"user_id": user_id})
+    except Exception:
+        return jsonify({"status": False, "reason": "unable to check db"}), 401
+    if not data:
+        return jsonify({"status": False, "reason": "user not found"}), 404
+    if tokench["expired"]:
+        return _set_token(user_id, {"status": True, "reason": "verified"})
+    return jsonify({"status":True}) , 200
 
 @app.route("/details", methods=["POST"])
 def details():
@@ -105,26 +127,8 @@ def details():
         return jsonify({"status": True, "Statusdb": False, "detail": str(e)}), 500
     return jsonify({"status": True, "Statusdb": True}), 200
 
-@app.route("/check", methods=["POST"])
-def check_status():
-    token = request.cookies.get("token")
-    tokench = au.process(token=token)
-    if not tokench["status"]:
-        return jsonify({"status": False, "reason": tokench["reason"]}), 401
-    user_id = tokench["user_id"]
-    if not user_id:
-        return jsonify({"status": False, "reason": "Invalid user_id"}), 401
-    try:
-        data = dbimp.select_rows( "users", select="user_id", filters={"user_id": user_id})
-    except Exception:
-        return jsonify({"status": False, "reason": "unable to check db"}), 401
-    if not data:
-        return jsonify({"status": False, "reason": "user not found"}), 404
-    return jsonify({"status": True, "reason": "verified","token":tokench["token"]}), 200
-
 @app.route("/vrify", methods=["POST"])
 def check_accounts():
-    body = request.get_json(silent=True) or {}
     token = request.cookies.get("token")
     tokench = au.process(token=token)
     if not tokench["status"]:
