@@ -45,7 +45,7 @@ spec:
             claimName: webhool-data
       containers:
         - name: webhook-container
-          image: ghcr.io/faizan6xyz/shitttt:latest
+          image: ghcr.io/faizan6xyz/shittt:latest
           imagePullPolicy: Always
           envFrom:
             - secretRef:
@@ -55,12 +55,12 @@ spec:
               containerPort: 5000
           readinessProbe:
             httpGet:
-              path: /health
+              path: /threads-webhook/health # using the threads webhook for the probe
               port: 5000
             initialDelaySeconds: 5
           livenessProbe:
             httpGet:
-              path: /health
+              path: /threads-webhook/health
               port: 5000
             initialDelaySeconds: 15
           resources:
@@ -68,8 +68,8 @@ spec:
               cpu: 100m
               memory: 300Mi
             limits:
-              cpu: 250m
-              memory: 600Mi
+              cpu: 200m
+              memory: 500Mi
           volumeMounts:
             - name: data
               mountPath: /app/data  

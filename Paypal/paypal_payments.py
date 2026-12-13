@@ -447,6 +447,10 @@ def paypal_webhook():
     logger.info("Webhook processed: %s (%s)", event_id, event_type)
     return jsonify({"received": True}), 200
 
+@app.get("/health")
+def health():
+    return {"status": "ok"}, 200
+
 @app.errorhandler(Exception)
 def handle_unexpected_error(e):
     if isinstance(e, HTTPException):

@@ -45,7 +45,7 @@ spec:
             claimName: webhool-data
       containers:
         - name: payment-container
-          image: ghcr.io/faizan6xyz/shitttt:latest
+          image: ghcr.io/faizan6xyz/shitt:latest
           imagePullPolicy: Always
           envFrom:
             - secretRef:
@@ -55,12 +55,12 @@ spec:
               containerPort: 5000
           readinessProbe:
             httpGet:
-              path: /health
+              path: /payal/health # using the paypal for getting the probes
               port: 5000
             initialDelaySeconds: 5
           livenessProbe:
             httpGet:
-              path: /health
+              path: /payal/health
               port: 5000
             initialDelaySeconds: 15
           resources:

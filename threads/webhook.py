@@ -20,6 +20,10 @@ processed = OrderedDict()
 if not VERIFY_TOKEN or not APP_SECRET:
     raise RuntimeError("TH_VERIFY_TOKEN and Threads_app_secrects must be set")
 
+@app.get("/health")
+def health():
+    return {"status": "ok"}, 200
+
 @app.route("/comments/", methods=["GET", "POST"])
 def webhook():
     if request.method == "GET":

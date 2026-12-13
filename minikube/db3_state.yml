@@ -97,8 +97,8 @@ spec:
               cpu: 100m
               memory: 512Mi
             limits:
-              cpu: 300m
-              memory: 1Gi
+              cpu: 250m
+              memory: 900Mi
           startupProbe:
             exec:
               command: ["pg_isready", "-U", "leojr", "-d", "userdb"]
