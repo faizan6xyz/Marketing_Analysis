@@ -8,9 +8,7 @@ from Drive.dep import app as drive
 # from X.login import app as x
 # from Whatsapp.login import app as whatsapp
 # from threads.login import app as threads
-# from Razorpay.payment import app as razorpay
 # from pinterst.login import app as pinterest
-# from Paypal.paypal_payments import app as paypal
 
 application = DispatcherMiddleware(login, {
     "/campaign": campaign,
@@ -21,7 +19,5 @@ application = DispatcherMiddleware(login, {
     # "/x": x,
     # "/whatsapp": whatsapp,
     # "/threads": threads,
-    # "/razorpay": razorpay,
     # "/pinterest": pinterest,
-    # "/paypal": paypal,
 })

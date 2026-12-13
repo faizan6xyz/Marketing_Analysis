@@ -10,7 +10,7 @@ RUN usermod -aG project_m appuser
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 # downlaod only required dependencies not optional pakages and in the ned deletes the apt list from the update 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*  
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libmagic1 && rm -rf /var/lib/apt/lists/*
 COPY database/UserDB.py ./database/UserDB.py
 COPY Drive/ ./Drive/
 COPY Gmail/Read_mails.py ./Gmail/Read_mails.py
