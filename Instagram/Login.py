@@ -25,6 +25,7 @@ logger = logging.getLogger("instagram_api")
 app = Flask(__name__)
 frontend = os.environ.get("front_end")
 homepage = os.environ.get("homepage")
+BASE_URL = os.environ.get("BASE_URL")
 if not frontend:
     raise RuntimeError("front_end env var is not set")
 CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "Request-ID"])
@@ -34,7 +35,7 @@ serializer = URLSafeTimedSerializer(app.secret_key)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 IG_APP_ID = os.getenv("IG_APP_ID")
 IG_APP_SECRET = os.getenv("IG_APP_SECRET")
-IG_REDIRECT_URI = os.getenv("IG_REDIRECT_URI")
+IG_REDIRECT_URI = f"{BASE_URL}/instagram/auth/callback"
 INSTAGRAM_AUTH_URL = "https://www.instagram.com/oauth/authorize"
 STATE_MAX_AGE = 600
 TABLE_NAME = "instagram"
