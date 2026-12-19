@@ -46,6 +46,8 @@ STOPSIGNAL SIGTERM
 RUN chown -R root:project_m /app     
 RUN chmod -R g+rX /app 
 RUN chmod +x /app/start.sh
+RUN chown -R root:project_m /app/media 
+RUN chmod -R 775 /app/media
 USER appuser
 CMD ["./start.sh"]
 
