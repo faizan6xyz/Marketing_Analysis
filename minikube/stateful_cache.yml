@@ -1,6 +1,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
+  namespace: leo-social
   name: valkey-config
 data:
   valkey.conf: |
@@ -11,12 +12,27 @@ data:
     appendfsync everysec
     save 900 1
     save 300 10
-    maxmemory 500mb
-    maxmemory-policy volatile-ttl 
+    maxmemory 400mb
+    maxmemory-policy volatile-ttl
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: leo-social
+  name: valkey-headless
+spec:
+  clusterIP: None
+  selector:
+    app: valkey
+  ports:
+    - name: valkey
+      port: 5431
+      targetPort: valkey
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
+  namespace: leo-social
   name: valkey
 spec:
   serviceName: valkey-headless
@@ -26,7 +42,7 @@ spec:
       app: valkey
   template:
     metadata:
-      labels: 
+      labels:
         app: valkey
     spec:
       terminationGracePeriodSeconds: 30
@@ -49,29 +65,41 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: env-shit
-                  key: password
-            - name: VALKEYCLI_AUTH   # lets the probes authenticate
+                  key: VALKEY_PASSWORD
+            - name: VALKEYCLI_AUTH      # lets the probes authenticate
               valueFrom:
                 secretKeyRef:
                   name: env-shit
-                  key: password
+                  key: VALKEY_PASSWORD
+            - name: REDISCLI_AUTH       # fallback for older cli versions
+              valueFrom:
+                secretKeyRef:
+                  name: env-shit
+                  key: VALKEY_PASSWORD
           resources:
             requests:
               cpu: 100m
               memory: 256Mi
             limits:
               cpu: 200m
-              memory: 750Mi
-          readinessProbe:
-            exec:
-              command: ["sh", "-c", "valkey-cli ping | grep -q PONG"]
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          livenessProbe:
+              memory: 1Gi
+          startupProbe:
             tcpSocket:
               port: valkey
-            initialDelaySeconds: 20
+            periodSeconds: 5
+            failureThreshold: 30        # up to 150s to load data
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "valkey-cli -p 5431 ping | grep -q PONG"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "valkey-cli -p 5431 ping | grep -q PONG"]
             periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
           volumeMounts:
             - name: data
               mountPath: /data

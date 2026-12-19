@@ -36,6 +36,13 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: valkey
+      ports:
+        - protocol: TCP
+          port: 5431
     # DNS
     - to:
         - namespaceSelector:
