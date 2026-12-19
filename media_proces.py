@@ -1,3 +1,4 @@
+import math
 from PIL import Image , ImageOps
 import uuid
 import subprocess
@@ -22,33 +23,32 @@ def process_photo(tmp_path):
         remove_files(out_path)
         return False
 
-def process_video(tmp_path,DURATION):
+def process_video(tmp_path, max_duration):
     out_path = None
     try:
         probe = subprocess.run(["nice", "-n", str(NICE_LEVEL), "ffprobe", "-v", "error", "-probesize", "5M", "-analyzeduration", "2M", "-select_streams", "v:0", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp_path], capture_output=True, text=True, timeout=15,)
         if probe.returncode != 0:
-            return False
+            return None
         info = json.loads(probe.stdout)
-        streams = info.get("streams") or []
-        if not streams:
-            return False
+        if not info.get("streams"):
+            return None
         try:
             duration = float(info.get("format", {}).get("duration") or 0)
         except (ValueError, TypeError):
-            return False
-        if duration <= 0 or duration > DURATION:
-            return False
+            return None
+        if not math.isfinite(duration) or duration <= 0 or duration > max_duration:
+            return None
         out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
-        cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-t", str(DURATION), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", f"threads={FFMPEG_THREADS}:lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
-        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+        cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-vf", "scale='min(1080,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", "lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=120)
         if result.returncode != 0:
             remove_files(out_path)
-            return False
-        return duration
+            return None
+        return out_path, duration
     except Exception:
         if out_path:
             remove_files(out_path)
-        return False
+        return None
 
 def remove_files(tmp_path):
     if tmp_path and os.path.exists(tmp_path):
