@@ -145,8 +145,7 @@ def get_drive_service(user_id):
     if not tokens or not tokens["connected"]:
         return None
     expiry = None
-    if tokens["token_expiry"]:
-        expiry = datetime.fromisoformat(tokens["token_expiry"])
+    expiry = tokens["token_expiry"] if tokens["token_expiry"] else datetime.now(timezone.utc)
     creds = Credentials( token=tokens["access_token"], refresh_token=tokens["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=CLIENT_ID, client_secret=CLIENT_SECRET, scopes=SCOPES , expiry=expiry )
     if creds.expired:   
         try:
@@ -419,8 +418,7 @@ def build_folder(creds, user_id):
 
 @app.route("/auth/login", methods=['POST'])
 def connect_drive():
-    body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     user_id, err = authenticate_request(token)
     if err:
         return err

@@ -48,8 +48,7 @@ def safe_error(e, status=400):
 
 @app.route("/auth/login", methods=['POST'])
 def connect_gmail():
-    body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     if not token:
         return jsonify({"status": False}), 401
     tokench = au.process(token=token)
@@ -116,7 +115,7 @@ def gmail_oauth_callback():
 @limiter.limit("30 per minute", methods=["POST"])
 def list_messages():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     user_id ,token  = get_valid_user_id(token)
     account_id = body.get("account_id")
     if not user_id:
@@ -143,7 +142,7 @@ def list_messages():
 @limiter.limit("30 per minute")
 def list_filters():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     user_id ,token  = get_valid_user_id(token)
     account_id = body.get("account_id")
 
@@ -163,7 +162,7 @@ def list_filters():
 @limiter.limit("15 per minute")
 def create_filter():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     user_id ,token  = get_valid_user_id(token)
     account_id = body.get("account_id")
 
@@ -191,7 +190,7 @@ def create_filter():
 @limiter.limit("30 per minute")
 def list_labels():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     user_id ,token  = get_valid_user_id(token)
     account_id = body.get("account_id")
     if not user_id:
@@ -210,7 +209,7 @@ def list_labels():
 @limiter.limit("15 per minute")
 def create_label():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     user_id ,token  = get_valid_user_id(token)
     account_id = body.get("account_id")
     if not user_id:
@@ -240,7 +239,7 @@ def create_label():
 @limiter.limit("60 per minute")
 def mark_as_read():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     message_ids = body.get("message_id")
     user_id, token = get_valid_user_id(token)
     account_id = body.get("account_id")
@@ -272,7 +271,7 @@ def mark_as_read():
 @limiter.limit("60 per minute")
 def mark_as_unread():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     message_ids = body.get("message_id")
     user_id, token = get_valid_user_id(token)
     account_id = body.get("account_id")
@@ -304,7 +303,7 @@ def mark_as_unread():
 @limiter.limit("15 per minute")
 def delete_filter():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     filter_ids = body.get("filter_id")
     user_id, token = get_valid_user_id(token)
     account_id = body.get("account_id")
@@ -337,7 +336,7 @@ def delete_filter():
 @limiter.limit("30 per minute")
 def get_label_count():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     label_ids = body.get("label_id")
     user_id, token = get_valid_user_id(token)
     account_id = body.get("account_id")
@@ -367,7 +366,7 @@ def get_label_count():
 @limiter.limit("30 per minute")
 def get_label_messages():
     body = request.get_json(silent=True) or {}
-    token = body.get("token")
+    token = request.cookies.get("token")
     label_ids = body.get("label_id")
     user_id, token = get_valid_user_id(token)
     account_id = body.get("account_id")
