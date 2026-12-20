@@ -61,14 +61,14 @@ session = requests.Session()
 
 def new_job():
     random_uuid = str(uuid.uuid4())
-    dbimp.cache.set(random_uuid, {"status": None, "state": "processing"}, ex=300)
+    dbimp.cache.set(random_uuid, json.dumps({"status": None, "state": "processing"}), ex=300)
     return random_uuid
 
 def job_failed(random_uuid, error):
-    dbimp.cache.set(random_uuid, {"status": False, "state": "failed", "error": str(error)}, ex=RESULT_TTL)
+    dbimp.cache.set(random_uuid, json.dumps({"status": False, "state": "failed", "error": str(error)}), ex=RESULT_TTL)
 
 def job_done(random_uuid, uploaded, failed, state="published"):
-    dbimp.cache.set(random_uuid, {"status": True, "state": state, "uploaded": uploaded, "failed": failed}, ex=RESULT_TTL)
+    dbimp.cache.set(random_uuid, json.dumps({"status": True, "state": state, "uploaded": uploaded, "failed": failed}), ex=RESULT_TTL)
 
 def upload_image(access_token, file_bytes):
     resp = session.post( MEDIA_UPLOAD_URL, headers={"Authorization": f"Bearer {access_token}"}, files={"media": file_bytes} ).json()
@@ -715,14 +715,6 @@ def upload_video_job(random_uuid, publish_now, tokench, text, analytic_bool, tim
         job_failed(random_uuid, f"job crashed: {e}")
     finally:
         cleanup_tmp([p for p, m in files])
-
-@app.route("/post/status/<job_id>", methods=["GET"])
-@limiter.limit("60 per minute")
-def post_status(job_id):
-    data = dbimp.cache.get(job_id)
-    if data is None:
-        return jsonify({"status": False, "state": "unknown", "error": "job not found or expired"}), 404
-    return jsonify(data), 200
 
 @app.route("/analytics/posts", methods=["POST"])
 @limiter.limit("10 per minute")

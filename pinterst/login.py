@@ -71,13 +71,13 @@ def new_job_id():
     return str(uuid.uuid4())
 
 def set_processing(random_uuid):
-    dbimp.cache.set(random_uuid, {"status": None, "state": "processing"}, ex=300)
+    dbimp.cache.set(random_uuid, json.dumps({"status": None, "state": "processing"}), ex=300)
 
 def job_failed(random_uuid, error):
-    dbimp.cache.set(random_uuid, {"status": False, "state": "failed", "error": str(error)}, ex=RESULT_TTL)
+    dbimp.cache.set(random_uuid, json.dumps({"status": False, "state": "failed", "error": str(error)}), ex=RESULT_TTL)
 
 def job_done(random_uuid, uploaded, failed, state="published"):
-    dbimp.cache.set(random_uuid, {"status": True, "state": state, "uploaded": uploaded, "failed": failed}, ex=RESULT_TTL)
+    dbimp.cache.set(random_uuid, json.dumps({"status": True, "state": state, "uploaded": uploaded, "failed": failed}), ex=RESULT_TTL)
 
 def _utcnow():
     return datetime.now(timezone.utc)
@@ -696,14 +696,6 @@ def post_to_pinterest_photo():
 @app.route("/post/video", methods=["POST"])
 def post_to_pinterest_video():
     return _start_pin("video")
-
-@app.route("/post/status/<job_id>", methods=["GET"])
-@limiter.limit("60 per minute")
-def post_status(job_id):
-    data = dbimp.cache.get(job_id)
-    if data is None:
-        return jsonify({"status": False, "state": "unknown", "error": "job not found or expired"}), 404
-    return jsonify(data), 200
 
 if __name__ == "__main__":
     app.run(debug=os.environ.get("FLASK_ENV") == "development", port=5000)

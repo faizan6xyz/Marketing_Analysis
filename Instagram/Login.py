@@ -1,3 +1,4 @@
+import json
 import uuid
 import media_proces as media
 import magic
@@ -81,10 +82,10 @@ def cleanup_tmp(paths):
             logger.warning(f"could not remove temp file {path}")
 
 def job_failed(random_uuid, error):
-    dbimp.cache.set(random_uuid, {"status": False, "state": "failed", "error": str(error)}, ex=RESULT_TTL)
+    dbimp.cache.set(random_uuid, json.dumps({"status": False, "state": "failed", "error": str(error)}), ex=RESULT_TTL)
 
 def job_done(random_uuid, uploaded, failed):
-    dbimp.cache.set(random_uuid, {"status": True, "state": "published", "uploaded": uploaded, "failed": failed}, ex=RESULT_TTL)
+    dbimp.cache.set(random_uuid, json.dumps({"status": True, "state": "published", "uploaded": uploaded, "failed": failed}), ex=RESULT_TTL)
 
 def get_files_and_validate(request, media_type):
     def err(message):
@@ -126,7 +127,7 @@ def get_files_and_validate(request, media_type):
                 duration = media.process_video(tmp_path,MAX_REEL_SECONDS)
                 if not video :
                     return fail("reel must be a video")
-                if size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) or not duration:
+                if not duration or size > REEL_SIZE or not (MIN_REEL_SECONDS <= duration <= MAX_REEL_SECONDS) :
                     return fail("reel failed size/duration validation")
             elif media_type == "story":
                 duration = media.process_video(tmp_path,MAX_STORY_SECONDS)
@@ -293,7 +294,7 @@ def _start_job(typeofpost, usernames, rows_by_username, tokench, post_fn, token)
     if error:
         job_failed(random_uuid, error)
         return jsonify({"success": False, "job_id": random_uuid, "error": error}), 400
-    dbimp.cache.set(random_uuid, {"status": None, "state": "processing"},ex=300)
+    dbimp.cache.set(random_uuid, json.dumps({"status": None, "state": "processing"}),ex=RESULT_TTL)
     try:
         executor.submit(_run_jobs, typeofpost, usernames, rows_by_username, tokench, post_fn, token, tmp_files, is_video, duration, size, random_uuid )
     except Exception:
@@ -469,7 +470,7 @@ def video():
     if err:
         return jsonify({"error": err}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls,is_video,size,duration):
+    def post_fn(access_token, ig_user_id, media_urls,size,duration):
         id_post = uploadd.post_video(access_token=access_token,ig_user_id=ig_user_id,video_url=media_urls[0],media_size=size[0],caption=caption,publish=publish_now,as_reel=True,media_duration=duration,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if not id_post :
             return False
@@ -508,14 +509,6 @@ def carousel():
                 return False
         return True
     return _start_job("carousel", usernames, rows_by_username, tokench, post_fn, token)
-
-@app.route("/upload/status/<job_id>", methods=["GET"])
-@limiter.limit("60 per minute")
-def upload_status(job_id):
-    data = dbimp.cache.get(job_id)
-    if data is None:
-        return jsonify({"status": False, "state": "unknown", "error": "job not found or expired"}), 404
-    return jsonify(data), 200
 
 @app.route("/insight", methods=["POST"])
 @limiter.limit("10 per minute")
