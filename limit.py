@@ -72,12 +72,12 @@ def try_increment(row_id, amount, limit):
 def checkk(token, user_id, now_ts, requestss: int):
     if requestss < 0:
         return False
-    rows = dbimp.select_rows("users", select="Paid,Plan", filters={"user_id": user_id})
+    rows = dbimp.select_rows("users", select="paid,plan", filters={"user_id": user_id})
     if not rows:
         return False
-    if not rows[0]["Paid"]:
+    if not rows[0]["paid"]:
         return False
-    plan = rows[0]["Plan"]
+    plan = rows[0]["plan"]
     limit = LIMIT_OF_PLAN.get(plan)
     if limit is None:
         return False
