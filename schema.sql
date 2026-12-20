@@ -153,7 +153,8 @@ CREATE TABLE IF NOT EXISTS users (
     pinterst BOOLEAN,
     threads BOOLEAN,
     youtube BOOLEAN,
-    paid TEXT
+    paid BOOLEAN,
+    plan TEXT
 );
 
 CREATE TABLE IF NOT EXISTS schedule (
@@ -199,4 +200,6 @@ ALTER TABLE threads         ADD CONSTRAINT fk_threads_user         FOREIGN KEY (
 ALTER TABLE whatsapp        ADD CONSTRAINT fk_whatsapp_user        FOREIGN KEY (id) REFERENCES users (user_id) ON DELETE CASCADE;
 ALTER TABLE x               ADD CONSTRAINT fk_x_user               FOREIGN KEY (id) REFERENCES users (user_id) ON DELETE CASCADE;
 ALTER TABLE youtube         ADD CONSTRAINT fk_youtube_user         FOREIGN KEY (id) REFERENCES users (user_id) ON DELETE CASCADE;
+ALTER TABLE tableverify         ADD CONSTRAINT fk_table         FOREIGN KEY (id) REFERENCES users (user_id) ON DELETE CASCADE;
+ALTER TABLE filesystem         ADD CONSTRAINT fk_filesystem         FOREIGN KEY (id) REFERENCES users (user_id) ON DELETE CASCADE;
 ALTER TABLE rate_limit      ADD CONSTRAINT fk_rate_limit           FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;
