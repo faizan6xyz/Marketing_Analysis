@@ -42,24 +42,23 @@ def get_conn_read():
     finally:
         pool_read.putconn(conn)
 
-def _row_as_list(cur, row):
+def _row_as_list( row):
     if row is None:
         return None
-    cols = [d[0] for d in cur.description]
-    return [row[c] for c in cols]
+    return list(row)
 
 def get_or_create_window(user_id, now_ts):
     with get_conn_write() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(user_id),))
             cur.execute(sql.SQL("SELECT {}, {} FROM {} WHERE {} < %s AND {} > %s AND {} = %s").format(sql.Identifier("request_count"),sql.Identifier("id"),sql.Identifier("rate_limit"),sql.Identifier("start_time"), sql.Identifier("end_time"),sql.Identifier("user_id"),),(now_ts, now_ts, user_id),)
-            row = _row_as_list(cur, cur.fetchone())          # [request_count, id] or None
+            row = _row_as_list( cur.fetchone())          # [request_count, id] or None
             if row:
                 return row[0], row[1]
             start = datetime.now(timezone.utc)
             end = start + timedelta(days=30)
             cur.execute(sql.SQL("INSERT INTO {} ({}, {}, {}, {}) VALUES (%s, %s, %s, %s) RETURNING {}").format(sql.Identifier("rate_limit"),sql.Identifier("user_id"),sql.Identifier("start_time"),sql.Identifier("end_time"),sql.Identifier("request_count"),sql.Identifier("id"),),(user_id, start, end, 0),)
-            row = _row_as_list(cur, cur.fetchone())          # [id]
+            row = _row_as_list( cur.fetchone())          # [id]
             return 0, row[0]
 
 def try_increment(row_id, amount, limit):
