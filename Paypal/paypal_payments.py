@@ -80,7 +80,7 @@ def _format_amount(amount):
 
 def authenticate():
     body = request.get_json(silent=True) or {}
-    token = body.get("token") or request.headers.get("Authorization", "").removeprefix("Bearer ").strip() or None
+    token = request.cookies.get("token") or request.headers.get("Authorization", "").removeprefix("Bearer ").strip() or None
     tokench = au.process(token=token)
     if not tokench["status"]:
         return body, None, (jsonify({"status": "failed", "reason": tokench["reason"]}), 401)
