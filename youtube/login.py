@@ -448,11 +448,13 @@ def upload():
     
 def upload_short_job(upload_tmp_path, mimetype, caption, description, tags, accounts, token, user_id, publish_now, timee, random_uuid):
     try:
-        if not media.process_video(upload_tmp_path,MAX_SHORT_SECONDS):
+        result = media.process_video(upload_tmp_path,MAX_SHORT_SECONDS)
+        if not result :
             logger.info(f"videos unable to parse seconds for user {user_id}")
             _set_job_state(random_uuid, {"status": False, "state": "failed", "error": "video is corrupted or longer than the shorts limit"})
             return 
-        x = _upload_one_account(accounts, token, user_id, upload_tmp_path, mimetype, caption, description, tags, publish_now, timee)
+        out_path = result[0]
+        x = _upload_one_account(accounts, token, user_id, out_path, mimetype, caption, description, tags, publish_now, timee)
         if not x["status"] :
             logger.info(f"fail to post the user shorts {accounts}")
         _set_job_state(random_uuid, x)
@@ -460,8 +462,8 @@ def upload_short_job(upload_tmp_path, mimetype, caption, description, tags, acco
         logger.exception(f"upload job crashed for user {user_id}")
         _set_job_state(random_uuid, {"status": False, "state": "failed", "error": "upload crashed"})
     finally:
-        if upload_tmp_path and os.path.exists(upload_tmp_path):
-            os.remove(upload_tmp_path)
+        os.remove(out_path) if out_path and os.path.exists(out_path) else None
+        os.remove(upload_tmp_path) if os.path.exists(upload_tmp_path) else None 
 
 @app.route("/shorts", methods=["POST"])
 @limiter.limit("10 per minute")

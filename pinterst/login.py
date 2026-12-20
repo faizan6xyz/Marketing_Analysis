@@ -512,19 +512,25 @@ def save_pin_file(kind):
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp_path = tmp.name
         f.save(tmp_path)
-        if kind == "photo" and not media.process_photo(tmp_path):
-            logger.error(f"failed to parse the photo {mime}")
-            _remove_quietly(tmp_path)
+        if kind == "photo" :
+            out_path = media.process_photo(tmp_path)
+            if not out_path :
+                logger.error(f"failed to parse the photo {mime}")
+                _remove_quietly(tmp_path)
             return None, None, "failed to parse the photo"
-        if kind == "video" and not media.process_video(tmp_path, DURATION):
-            logger.error(f"failed to parse the video {mime}")
-            _remove_quietly(tmp_path)
-            return None, None, "failed to parse the video"
+        if kind == "video" :
+            result = media.process_video(tmp_path, DURATION)
+            if not result :
+                logger.error(f"failed to parse the video {mime}")
+                _remove_quietly(tmp_path)
+                return None, None, "failed to parse the video"
+            out_path = result[0]
+        os.remove(tmp_path) if os.path.exists(tmp_path) else None
     except Exception:
         _remove_quietly(tmp_path)
         logger.exception(f"failed to save the {kind} file")
         raise
-    return tmp_path, mime, None
+    return out_path, mime, None
 
 def _start_pin(kind):
     data = request.form

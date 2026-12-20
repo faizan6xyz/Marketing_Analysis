@@ -457,11 +457,16 @@ def save_files(uploaded_files, media_type):
             tmp_files.append({"path": tmp_path, "filename": uploaded_file.filename, "mimetype": mime})
             uploaded_file.save(tmp_path)
             if media_type == "video":
-                if not media.process_video(tmp_path,DURATION):
+                result = media.process_video(tmp_path,DURATION)
+                if not result:
                     return fail("failed to parse the video")
-            if media_type == "photo" and not media.process_photo(tmp_path):
-                return fail("failed to parse the photo")
-            saved.append((tmp_path, mime))
+                out_path = result[0]
+            if media_type == "photo" :
+                out_path = media.process_photo(tmp_path)
+                if not out_path :
+                    return fail("failed to parse the photo")
+            saved.append((out_path, mime))
+            os.remove(tmp_path) if os.path.exists(tmp_path) else None
         return saved, None
     except Exception:
         cleanup_tmp([f["path"] for f in tmp_files])

@@ -692,17 +692,23 @@ def save_threads_file(typepost):
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp_path = tmp.name
         uploaded_file.save(tmp_path)
-        if typepost == "video" and not media.process_video(tmp_path, MAX_VIDEO_DURATION):
-            cleanup_tmp([tmp_path])
-            return None, None, "unable to parse the video"
-        if typepost == "image" and not media.process_photo(tmp_path):
-            cleanup_tmp([tmp_path])
-            return None, None, "unable to parse the photo"
+        if typepost == "video" :
+            result = media.process_video(tmp_path, MAX_VIDEO_DURATION)
+            if not result :
+                cleanup_tmp([tmp_path])
+                return None, None, "unable to parse the video"
+            out_path = result[0]
+        if typepost == "image" :
+            out_path = media.process_photo(tmp_path)
+            if not out_path :
+                cleanup_tmp([tmp_path])
+                return None, None, "unable to parse the photo"
+        cleanup_tmp([tmp_path])
     except Exception:
         cleanup_tmp([tmp_path])
         logger.exception("failed to save the tempfile")
         raise
-    return tmp_path, mime, None
+    return out_path, mime, None
 
 def save_carousel_files():
     files = [f for f in request.files.getlist("file") if f.filename]
@@ -729,12 +735,18 @@ def save_carousel_files():
             suffix = os.path.splitext(uploaded_file.filename or "")[1].lower() or (".mp4" if is_video else ".jpg")
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
                 path = tmp.name
-            saved.append((path, mime, is_video))
             uploaded_file.save(path)
-            if is_video and not media.process_video(path, MAX_VIDEO_DURATION):
-                return fail("unable to parse a video")
-            if not is_video and not media.process_photo(path):
-                return fail("unable to parse a photo")
+            if is_video :
+                result = media.process_video(path, MAX_VIDEO_DURATION)
+                if not result :
+                    return fail("unable to parse a video")
+                out_path = result[0]
+            if not is_video :
+                out_path = media.process_photo(path)
+                if not out_path:
+                    return fail("unable to parse a photo")
+            os.remove(path) if os.path.exists(path) else None
+            saved.append((out_path, mime, is_video))
         return saved, None
     except Exception:
         cleanup_tmp([p for p, m, v in saved])
