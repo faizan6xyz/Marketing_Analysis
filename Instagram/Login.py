@@ -223,9 +223,9 @@ def _resolve_post_time(body):
 
 def _load_rows(tokench):
     rows = dbimp.select_rows(TABLE_NAME,select="username,account_id",filters={"id": tokench["user_id"]},)
-    return {r["username"]: r for r in rows}
+    return {r["account_id"]: r for r in rows}
 
-def _run_jobs(typeofpost, usernames, rows_by_username, tokench, post_fn, token, tmp_files, is_video, duration, size, random_uuid):
+def _run_jobs(typeofpost, usernames, rows_by_username, tokench, post_fn,tmp_files, is_video, duration, size, random_uuid):
     service = None
     drive_ids = []
     try:
@@ -235,7 +235,7 @@ def _run_jobs(typeofpost, usernames, rows_by_username, tokench, post_fn, token, 
             return
         logger.info(f"{typeofpost} job started for {len(usernames)} account(s)")
         try:
-            service = dpp.authenticate_and_get_service(token)
+            service = dpp.get_drive_service(tokench["user_id"])
             items, drive_ids, upload_err = upload_files_to_drive(service, tmp_files)
         finally:
             cleanup_tmp([f["path"] for f in tmp_files])
@@ -295,8 +295,9 @@ def _run_jobs(typeofpost, usernames, rows_by_username, tokench, post_fn, token, 
                     logger.exception("could not delete drive file after crash")
         job_failed(random_uuid, f"job crashed: {e}")
 
-def _start_job(typeofpost, usernames, rows_by_username, tokench, post_fn, token):
+def _start_job(typeofpost, usernames, rows_by_username, post_fn, token):
     random_uuid = str(uuid.uuid4())
+    tokench = au.process(token=token)
     try:
         tmp_files, is_video, duration, size, error = get_files_and_validate(request, typeofpost)
     except Exception:
@@ -307,7 +308,7 @@ def _start_job(typeofpost, usernames, rows_by_username, tokench, post_fn, token)
         return jsonify({"success": False, "job_id": random_uuid, "error": error}), 400
     dbimp.cache.set(random_uuid, json.dumps({"status": None, "state": "processing"}),ex=RESULT_TTL)
     try:
-        executor.submit(_run_jobs, typeofpost, usernames, rows_by_username, tokench, post_fn, token, tmp_files, is_video, duration, size, random_uuid )
+        executor.submit(_run_jobs, typeofpost, usernames, rows_by_username, tokench, post_fn, tmp_files, is_video, duration, size, random_uuid )
     except Exception:
         logger.exception(f"failed to queue the upload for {typeofpost} for {usernames} from the user {tokench['user_id']}")
         cleanup_tmp([f["path"] for f in tmp_files])
@@ -424,12 +425,13 @@ def story():
     if err:
         return jsonify({"error": err}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls,is_video,size,duration):
+    def post_fn(access_token, ig_user_id, media_urls,is_video,size,durations):
+        duration = durations[0]
         id_post = uploadd.post_story(access_token=access_token,ig_user_id=ig_user_id,media_size=size[0],media_url=media_urls[0],publish=publish_now,is_video=is_video,media_duration=duration,timmmm=post_time,user_id=tokench["user_id"])
         if not id_post :
             return False
         return True
-    return _start_job("story", usernames, rows_by_username, tokench, post_fn, token)
+    return _start_job("story", usernames, rows_by_username, post_fn, token)
 
 @app.route("/upload/photo", methods=["POST"])
 @limiter.limit("3 per minute")
@@ -459,7 +461,7 @@ def photo():
             if not sccc.inert_workflow(id_post, message, comment) :
                 return False
         return True
-    return _start_job("photo", usernames, rows_by_username, tokench, post_fn, token)
+    return _start_job("photo", usernames, rows_by_username, post_fn, token)
 
 @app.route("/upload/reel", methods=["POST"])
 @limiter.limit("3 per minute")
@@ -481,7 +483,8 @@ def video():
     if err:
         return jsonify({"error": err}), 400
     rows_by_username = _load_rows(tokench)
-    def post_fn(access_token, ig_user_id, media_urls,size,duration):
+    def post_fn(access_token, ig_user_id, media_urls,is_video,size,durations):
+        duration = durations[0]
         id_post = uploadd.post_video(access_token=access_token,ig_user_id=ig_user_id,video_url=media_urls[0],media_size=size[0],caption=caption,publish=publish_now,as_reel=True,media_duration=duration,timmmm=post_time,message=message,comment=comment,user_id=tokench["user_id"])
         if not id_post :
             return False
@@ -489,7 +492,7 @@ def video():
             if not sccc.inert_workflow(id_post, message, comment):
                 return False
         return True
-    return _start_job("reel", usernames, rows_by_username, tokench, post_fn, token)
+    return _start_job("reel", usernames, rows_by_username, post_fn, token)
 
 @app.route("/upload/carousel", methods=["POST"])
 @limiter.limit("3 per minute")
@@ -519,7 +522,7 @@ def carousel():
             if not sccc.inert_workflow(id_post, message, comment):
                 return False
         return True
-    return _start_job("carousel", usernames, rows_by_username, tokench, post_fn, token)
+    return _start_job("carousel", usernames, rows_by_username,  post_fn, token)
 
 @app.route("/insight", methods=["POST"])
 @limiter.limit("10 per minute")
