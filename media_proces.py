@@ -5,7 +5,6 @@ import uuid
 import subprocess
 import json 
 import os
-MEDIA_UPLOAD_URL = "https://upload.twitter.com/1.1/media/upload.json"
 MEDIA_DIR = "/app/media"
 FFMPEG_THREADS = 2
 NICE_LEVEL = "10"
@@ -45,7 +44,7 @@ def process_video(tmp_path, max_duration):
             logger.error("Duration out of range for %s: %s (max allowed: %s)", tmp_path, duration, max_duration)
             return None
         out_path = os.path.join(MEDIA_DIR, uuid.uuid4().hex + ".mp4")
-        cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-vf", "scale='min(1080,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", "lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
+        cmd = ["nice", "-n", str(NICE_LEVEL), "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_path, "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-vf", "scale='trunc(if(gt(iw,ih),min(1920,iw),min(1080,iw))/2)*2':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", str(FFMPEG_THREADS), "-x264-params", "lookahead-threads=1:rc-lookahead=10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out_path,]
         result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=120)
         if result.returncode != 0:
             logger.error("ffmpeg failed for %s (code %s): %s", tmp_path, result.returncode, (result.stderr or "").strip())
