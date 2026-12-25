@@ -11,7 +11,6 @@ from urllib.parse import urlparse
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ig_post")
 GRAPH_VERSION = "v25.0"
-BASE_URL = f"https://graph.facebook.com/{GRAPH_VERSION}"
 MAX_REEL_SECONDS = 15 * 60      # 15 min
 MIN_REEL_SECONDS = 3            # 3 sec
 MAX_STORY_SECONDS = 60          # 60 sec
@@ -29,6 +28,7 @@ RETRYABLE_IG_ERROR_CODES = {4, 17, 32}   # IG rate-limit / throttling codes
 ALLOWED_URL_SCHEMES = {"https"}
 TABLE_NAME = "instagram"
 GRAPH_BASE = "https://graph.instagram.com"
+BASE_URL = f"{GRAPH_BASE}/{GRAPH_VERSION}"
 session = requests.Session()    
 
 def _redact(text: str, access_token: str = None) -> str:
