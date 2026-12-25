@@ -10,6 +10,7 @@ import Instagram.upload as uploadd
 import Instagram.schedule_video as sccc
 executor = ThreadPoolExecutor(max_workers=2)
 app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 VERIFY_TOKEN = os.getenv("IG_VERIFY_TOKEN")
 APP_SECRET = os.getenv("IG_APP_SECRET")
 TABLE = "Instagram"

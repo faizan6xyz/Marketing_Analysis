@@ -13,6 +13,7 @@ import threading
 _write_lock = threading.Lock()
 logger = logging.getLogger("gmail_webhook_api")
 app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 PUBSUB_SERVICE_ACCOUNT = os.environ.get("PUBSUB_SERVICE_ACCOUNT")
 
 def enqueue_drive_record(user_id, platform, send_id, path="drive_data.txt"):

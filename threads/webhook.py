@@ -14,6 +14,7 @@ app = Flask(__name__)
 VERIFY_TOKEN = os.getenv("TH_VERIFY_TOKEN")
 APP_SECRET = os.getenv("Threads_app_secrects")
 TABLE = "threads"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 THREADS_API = "https://graph.threads.com/v1.0"
 MAX_PROCESSED = 10000
 processed = OrderedDict()
