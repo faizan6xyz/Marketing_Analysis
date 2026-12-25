@@ -1,6 +1,6 @@
 import json
 import os
-from flask import Flask, request, jsonify , url_for
+from flask import Flask, request, jsonify , url_for , redirect
 from flask_cors import CORS
 import csv
 import limit as lmmmm
@@ -15,20 +15,22 @@ logger = logging.getLogger("drive_api")
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 frontend = os.environ.get("front_end")
+homepage = os.environ.get("homepage")
 CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "Request-ID"])
 TOKEN_TTL = timedelta(hours=2)
 oauth = OAuth(app)
-oauth.register( name="google", client_id=os.environ.get("GOOGLE_CLIENT_ID"), client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"), server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",client_kwargs={"scope": "openid email profile"}, )
+oauth.register( name="google", client_id=os.environ.get("client_id"), client_secret=os.environ.get("client_secrect"), server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",client_kwargs={"scope": "openid email profile"}, )
 
 def _err(message, code, **extra):
     return jsonify({"status": False, "error": message, **extra}), code
 
-def _set_token(user_id, payload, code=200):
-    created_at = datetime.now(timezone.utc) + TOKEN_TTL
-    token = au.jsonspoof(user_id=user_id, timestamp=created_at)
-    resp = jsonify(payload)
+def _set_token(user_id, resp, code=None):
+    expires_at = datetime.now(timezone.utc) + TOKEN_TTL
+    token = au.jsonspoof(user_id=user_id, timestamp=expires_at)
     resp.set_cookie( "token", token, max_age=int(TOKEN_TTL.total_seconds()), httponly=True, secure=True, samesite="None", path="/", )
-    return resp, code
+    if code is not None:
+        resp.status_code = 302
+    return resp
 
 def all_values(rows, key):
     if not rows:
@@ -40,7 +42,7 @@ def login_google():
     redirect_uri = url_for("google_callback", _external=True) # redirets to "auth/google/callback"
     return oauth.google.authorize_redirect(redirect_uri)
 
-@app.route("/auth/google/callback")
+@app.route("/auth/google/callback") 
 def google_callback():
     token = oauth.google.authorize_access_token()  
     info = token["userinfo"]                       
@@ -50,13 +52,9 @@ def google_callback():
             user_id = dbimp.add_new_user(user.get("email"), user.get("google_id"))
         except Exception as e :
             return jsonify({"status":False,"reason":"failed to store the user"}),202
-    created_at = datetime.now(timezone.utc) + TOKEN_TTL 
-    token = au.jsonspoof(user_id=user_id, timestamp=created_at)
-    try:
-        dbimp.insert_rows(  "users", { "user_id": user_id, "email": user.get("email"), "created_at": datetime.now(timezone.utc).isoformat(), })
-    except Exception as e:
-        logger.exception("failed to store set userd details")
-    return jsonify({"Token": token}), 200
+    else :
+        user_id = dbimp.select_rows("users",select="user_id",filters={"email":user.get("email")})[0]["user_id"]
+    return _set_token(user_id, redirect(homepage))
 
 @app.route("/login", methods=["POST"])
 def login():
@@ -71,7 +69,7 @@ def login():
         return jsonify({"error": "invalid credentials", "detail": str(e)}), 401
     if not user_id:
         return jsonify({"error": "invalid credentials"}), 401
-    return _set_token(user_id, {"status": True})
+    return _set_token(user_id, jsonify({"status": True}))
 
 @app.route("/signup", methods=["POST"])
 def signup():
@@ -88,7 +86,7 @@ def signup():
         return jsonify({"error": "invalid credentials"}), 401
     if user_id == "exist" :
         return jsonify({"error": "User Already exist "}), 401
-    return _set_token(user_id, {"status": True})
+    return _set_token(user_id, jsonify({"status": True}))
 
 @app.route("/check", methods=["POST"])
 def check_status():
@@ -106,7 +104,7 @@ def check_status():
     if not data:
         return jsonify({"status": False, "reason": "user not found"}), 404
     if tokench["expired"]:
-        return _set_token(user_id, {"status": True, "reason": "verified"})
+        return _set_token(user_id, jsonify({"status": True, "reason": "verified"}))
     return jsonify({"status":True}) , 200
 
 @app.route("/details", methods=["POST"])
