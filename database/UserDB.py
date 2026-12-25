@@ -85,7 +85,7 @@ def add_new_user(email: str, password: str):
 def user_exist_check(email: str, password: str):
     email = email.strip().lower()
     if not email or not password:
-        return 1
+        return None
     try:
         with _cursor_read() as cur:
             cur.execute("SELECT password, user_id FROM users WHERE email = %s",(email,))
