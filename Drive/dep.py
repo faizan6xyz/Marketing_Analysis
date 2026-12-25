@@ -144,8 +144,9 @@ def get_drive_service(user_id):
     tokens = load_tokens(user_id)
     if not tokens or not tokens["connected"]:
         return None
-    expiry = None
-    expiry = tokens["token_expiry"] if tokens["token_expiry"] else datetime.now(timezone.utc)
+    expiry = tokens["token_expiry"]
+    if expiry and expiry.tzinfo is not None:
+        expiry = expiry.astimezone(timezone.utc).replace(tzinfo=None)
     creds = Credentials( token=tokens["access_token"], refresh_token=tokens["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=CLIENT_ID, client_secret=CLIENT_SECRET, scopes=SCOPES , expiry=expiry )
     if creds.expired:   
         try:
