@@ -16,7 +16,7 @@ pool_write = ThreadedConnectionPool( 1, 10, host=os.environ.get("DB_HOST_write",
 pool_read = ThreadedConnectionPool( 1, 10, host=os.environ.get("DB_HOST_read", "localhost"),port=int(os.environ.get("DB_PORT", 5432)), dbname=os.environ.get("DB_NAME", "myapp_db"), user=os.environ.get("DB_USER", "myapp"), password=os.environ.get("DB_PASSWORD"), target_session_attrs="prefer-standby",connect_timeout=3,) # 1 minimum connection and the 10 as maximum connection
 pool = valkey.ConnectionPool(host=os.getenv("VALKEY_HOST", "localhost"),port=int(os.getenv("VALKEY_PORT", 6379)),db=0,password=os.getenv("VALKEY_PASSWORD"),decode_responses=True,max_connections=15,socket_connect_timeout=3, socket_timeout=5,health_check_interval=30,)
 cache = valkey.Valkey(connection_pool=pool)
-ALLOWED_TABLES = { "drive", "gmail", "instagram", "paypal", "paypal_verify", "pinterest", "razorpay", "razorpay_verify", "threads", "whatsapp", "x", "youtube", "users","tableverify","filesystem","rate_limit"}
+ALLOWED_TABLES = { "drive", "gmail", "instagram", "paypal", "paypal_verify", "pinterest", "razorpay", "razorpay_verify", "threads", "whatsapp", "x", "youtube", "users","tableverify","filesystem","rate_limit","schedule"}
 _SIMPLE_OPS = { "eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<=","like": "LIKE", "ilike": "ILIKE", "contains": "@>",}
 
 def _prehash(password: str) -> bytes:

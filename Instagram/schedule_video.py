@@ -107,7 +107,6 @@ def workflow_data(id_):
         return _rows_as_lists(cur, cur.fetchall())             # [[message, comment], ...]
 
 def insert_time(user_id, container_id, scheduled_time, access_token):    # time should be give in the isoformat iniitally as argument
-    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert_time skipped for user %s container %s", user_id, container_id)
         return
@@ -115,7 +114,6 @@ def insert_time(user_id, container_id, scheduled_time, access_token):    # time 
         cur.execute("INSERT INTO schedule (user_id, container_id, time, type , access_token) VALUES (%s, %s, %s, %s, %s)", (user_id, container_id, scheduled_time, "container", access_token))
 
 def insert_post(user_id, scheduled_time, access_token, typeee, text1, text2, text3, media_id):    # time should be give in the isoformat iniitally as argument
-    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert_post skipped for user %s type %s", user_id, typeee)
         return
@@ -132,7 +130,6 @@ def insert_posts_bulk(posts):
         execute_values(cur, "INSERT INTO schedule (user_id, time, access_token, type, text1, text2, text3, media_id) VALUES %s", rows,)
 
 def insert__story(user_id, scheduled_time, access_token, media_id, hour, typee):    # time should be give in the isoformat iniitally as argument
-    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert__story skipped for user %s type %s", user_id, typee)
         return
@@ -140,7 +137,6 @@ def insert__story(user_id, scheduled_time, access_token, media_id, hour, typee):
         cur.execute("INSERT INTO schedule (user_id, time, access_token, type,media_id,hour) VALUES (%s, %s, %s, %s, %s, %s)", (user_id, scheduled_time, access_token, typee, media_id, hour))
 
 def insert__story1(user_id, scheduled_time, access_token, media_id, typee):    # time should be give in the isoformat iniitally as argument
-    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert__story1 skipped for user %s type %s", user_id, typee)
         return
@@ -203,18 +199,18 @@ if __name__ == "__main__":
                     if not rows :
                         logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
                         continue
-                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                    if rows[0]["token_expire"] > datetime.now(timezone.utc)+ timedelta(minutes=3):
                         access_token = rows[0]["access_token"]
                     else :
                         access_token = aaaa.access_tokenvali(username_id,None)
-                    aaaa.publish_container(user_id=username_id, access_token=access_tok, creation_id=container_id)
+                    aaaa.publish_container(ig_user_id=username_id, access_token=access_tok, creation_id=container_id)
                 elif typess == "Story_later":
                     user_id = access_tok
                     rows = dbimp.select_rows("instagram", select="access_token,token_expire" ,filters={"account_id": username_id})
                     if not rows :
                         logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
                         continue
-                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                    if rows[0]["token_expire"] > datetime.now(timezone.utc)+ timedelta(minutes=3):
                         access_token = rows[0]["access_token"]
                     else :
                         access_token = aaaa.access_tokenvali(username_id,None)
@@ -229,7 +225,7 @@ if __name__ == "__main__":
                     if not rows :
                         logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
                         continue
-                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                    if rows[0]["token_expire"] > datetime.now(timezone.utc)+ timedelta(minutes=3):
                         access_token = rows[0]["access_token"]
                     else :
                         access_token = aaaa.access_tokenvali(username_id,None)
@@ -244,7 +240,7 @@ if __name__ == "__main__":
                     if not rows :
                         logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
                         continue
-                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                    if rows[0]["token_expire"] > datetime.now(timezone.utc)+ timedelta(minutes=3):
                         access_token = rows[0]["access_token"]
                     else :
                         access_token = aaaa.access_tokenvali(username_id,None)
@@ -260,7 +256,7 @@ if __name__ == "__main__":
                     if not rows :
                         logger.error(f"unable to get the acces token by the accountid {username_id} (row {row_id}, type {typess})")
                         continue
-                    if rows[0]["token_expire"] > (datetime.now(timezone.utc)+ timedelta(minutes=3)).isoformat() :
+                    if rows[0]["token_expire"] > datetime.now(timezone.utc)+ timedelta(minutes=3):
                         access_token = rows[0]["access_token"]
                     else :
                         access_token = aaaa.access_tokenvali(username_id,None)
@@ -298,24 +294,24 @@ if __name__ == "__main__":
                     thhh.process_threads_text_posts(access_token, username_id, True, now, text3, comment, message, text2, "video", video_url=media_id)
                 elif typess == "story":
                     content = aaaa.story_schedule(username_id, hourss, media_id, access_tok)
-                    dpp.append_to_file(user_id=username_id, platform="Instagram", filename="reachanalysis.txt", data_to_append=content)
+                    dpp.append_to_file(user_id=username_id, platform="instagram", filename="reachanalysis.txt", data_to_append=content)
                 elif typess in ("photo", "carousel", "video"):
                     content = aaaa.get_media_analytics(username_id, media_id, access_tok)
-                    dpp.append_to_file(user_id=username_id, platform="Instagram", filename="postanalysis.txt", data_to_append=content)
+                    dpp.append_to_file(user_id=username_id, platform="instagram", filename="postanalysis.txt", data_to_append=content)
                 elif typess in ("text1", "photo1", "video1", "carousel1"):
                     content = thhh.get_thread_metrics_csv(username_id, media_id, access_tok)
-                    dpp.append_to_file(user_id=username_id, platform="Threads", filename="postanalysis.txt", data_to_append=content)
+                    dpp.append_to_file(user_id=username_id, platform="threads", filename="postanalysis.txt", data_to_append=content)
                 elif typess == "shorts":
                     content = you.shorts_schedule(username_id, media_id, access_tok)
-                    dpp.append_to_file(user_id=username_id, platform="Youtube", filename="postanalysis.txt", data_to_append=content)
+                    dpp.append_to_file(user_id=username_id, platform="youtube", filename="postanalysis.txt", data_to_append=content)
                 elif typess in ("tweet", "photo_tweet", "video_tweet"):
                     content = x.get_tweet_metrics(username_id, media_id, access_tok)
-                    dpp.append_to_file(user_id=username_id, platform="X", filename="postanalysis.txt", data_to_append=content)
+                    dpp.append_to_file(user_id=username_id, platform="x", filename="postanalysis.txt", data_to_append=content)
                 elif typess in ("tweet_later", "photo_tweet_later", "video_tweet_later"):
                     x.post_later(typess, username_id, text1)
                 elif typess in ("pin_photo", "pin_video"):
                     content = pin.get_pinterest_pin_analytics_csv(username_id, media_id, access_tok)
-                    dpp.append_to_file(user_id=username_id, platform="Pinterst", filename="postanalysis.txt", data_to_append=content)
+                    dpp.append_to_file(user_id=username_id, platform="pinterst", filename="postanalysis.txt", data_to_append=content)
                 elif typess == "Shorts_later":
                     you.post_later(username_id, media_id, text1, text2, text3)
                 elif typess == "Pin_photo_later":
