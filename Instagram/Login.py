@@ -133,6 +133,9 @@ def get_files_and_validate(request, media_type):
                     return fail("reel failed size/duration validation")
             elif media_type == "story":
                 result = media.process_video(tmp_path,MAX_STORY_SECONDS)
+                if not result:
+                    return fail("uanble to process video")
+                out_path , duration = result
                 if video:
                     if size > STORY_SIZE or not (MIN_STORY_SECONDS <= duration <= MAX_STORY_SECONDS) or not duration:
                         return fail("story failed size/duration validation")
