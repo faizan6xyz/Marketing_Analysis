@@ -64,21 +64,6 @@ session = requests.Session()
 def _err(message, code, **extra):
     return jsonify({"status": False, "error": message, **extra}), code
 
-def _to_aware_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-def _expiry_to_iso(dt: datetime | None) -> str | None:
-    if not dt:
-        return None
-    return _to_aware_utc(dt).isoformat()
-
-def _iso_to_aware_utc(iso_str: str | None) -> datetime | None:
-    if not iso_str:
-        return None
-    return _to_aware_utc(datetime.fromisoformat(iso_str))
-
 def _set_job_state(job_id, payload):
     try:
         dbimp.cache.set(job_id, json.dumps(payload), ex=CACHE_TTL)
@@ -89,7 +74,7 @@ def build_flow():
     return Flow.from_client_config({"web": { "client_id": Clientid, "client_secret": Clientsec, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token",   "redirect_uris": [f"{BASE_URL}/youtube/auth/callback"],}}, scopes=YOUTUBE_SCOPES, redirect_uri=f"{BASE_URL}/youtube/auth/callback",autogenerate_code_verifier=True)
 
 def save_youtube_account_web( user_id, channel_id, channel_title, creds: Credentials):
-    payload = { "id": user_id, "account_id": channel_id, "channel_title": channel_title, "access_token": creds.token, "refresh_token": creds.refresh_token, "token_expire": _expiry_to_iso(creds.expiry), "timestamp": datetime.now(timezone.utc).isoformat(), }
+    payload = { "id": user_id, "account_id": channel_id, "channel_title": channel_title, "access_token": creds.token, "refresh_token": creds.refresh_token, "token_expire": (creds.expiry).isoformat(), "timestamp": datetime.now(timezone.utc).isoformat(), }
     dbimp.update_rows("users",{"youtube":True},{"user_id":user_id})
     rows = dbimp.select_rows( TABLE_NAME, select="account_id", filters={"id": user_id, "account_id": channel_id},    )
     if rows:
@@ -97,30 +82,17 @@ def save_youtube_account_web( user_id, channel_id, channel_title, creds: Credent
     else:
         dbimp.insert_rows( TABLE_NAME, payload)
 
-def get_youtube_credentials_for_account(token, user_id, channel_id):
-    rows = dbimp.select_rows( TABLE_NAME, select="access_token,refresh_token,token_expire",filters={"id": user_id, "account_id": channel_id},)
-    row = rows[0] if rows else None
-    if not row:
-        return None
-    creds = Credentials( token=row["access_token"], refresh_token=row["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=Clientid, client_secret=Clientsec,scopes=YOUTUBE_SCOPES,    )
-    expiry = _iso_to_aware_utc(row.get("token_expire"))
-    needs_refresh = expiry is None or (expiry - datetime.now(timezone.utc) < timedelta(minutes=5))
-    if needs_refresh and creds.refresh_token:
-        creds.refresh(google.auth.transport.requests.Request())
-        dbimp.update_rows( TABLE_NAME, {"access_token": creds.token, "token_expire": _expiry_to_iso(creds.expiry)},filters={"id": user_id, "account_id": channel_id},        )
-    return creds
-
 def get_youtube_credentials_for_account_web(channel_id):
     rows = dbimp.select_rows( TABLE_NAME, select="access_token,refresh_token,token_expire", filters={"account_id": channel_id}, )
     row = rows[0] if rows else None
     if not row:
         return None
     creds = Credentials( token=row["access_token"], refresh_token=row["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=Clientid, client_secret=Clientsec, scopes=YOUTUBE_SCOPES,)
-    expiry = _iso_to_aware_utc(row.get("token_expire"))
+    expiry = row.get("token_expire")
     needs_refresh = expiry is None or (expiry - datetime.now(timezone.utc) < timedelta(minutes=5))
     if needs_refresh and creds.refresh_token:
         creds.refresh(google.auth.transport.requests.Request())
-        dbimp.update_rows( TABLE_NAME, {"access_token": creds.token, "token_expire": _expiry_to_iso(creds.expiry)}, filters={"account_id": channel_id},)
+        dbimp.update_rows( TABLE_NAME, {"access_token": creds.token, "token_expire": (creds.expiry).isoformat()}, filters={"account_id": channel_id},)
     return creds
 
 def shorts_query(user_id, access_token, media_id, typee):
@@ -130,8 +102,7 @@ def shorts_query(user_id, access_token, media_id, typee):
 
 def get_valid_access_token11(channel_id,client_id, client_secret, refresh_token, access_token,expires_at_iso):
     now = datetime.now(timezone.utc)
-    expiry = _iso_to_aware_utc(expires_at_iso)
-    if access_token and expiry and now < expiry - timedelta(seconds=60):
+    if access_token and expires_at_iso and now < expires_at_iso - timedelta(seconds=60):
         return access_token
     resp = session.post( "https://oauth2.googleapis.com/token", data={ "client_id": client_id, "client_secret": client_secret, "refresh_token": refresh_token, "grant_type": "refresh_token", }, timeout=10,     )
     resp.raise_for_status()
@@ -252,7 +223,7 @@ def rollback_drive(service, file_ids):
             logger.warning(f"rollback delete failed for drive file {file_id}: {e}")
 
 def _publish_to_channel(token, user_id, channel_id, upload_tmp_path, mimetype, caption, description, tags):
-    creds = get_youtube_credentials_for_account(token, user_id, channel_id)
+    creds = get_youtube_credentials_for_account_web(channel_id)
     if not creds:
         logger.error(f"no credentials for channel {channel_id}")
         return None

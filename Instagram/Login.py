@@ -68,7 +68,7 @@ def parse_datetime(value: str, require_tz: bool = True):
         return None
     if require_tz and dt.tzinfo is None:
         return None
-    return dt
+    return value
 
 def is_video_file(filename):
     return filename.lower().endswith(VIDEO_EXTENSIONS)
@@ -218,8 +218,6 @@ def _resolve_post_time(body):
     post_time = parse_datetime(body.get("time") or "")
     if post_time is None:
         return False, now, None, "invalid or missing date/time"
-    if post_time.tzinfo is None:
-        post_time = post_time.replace(tzinfo=timezone.utc)
     if not (now + timedelta(minutes=5) <= post_time <= now + timedelta(days=4)):
         return False, now, None, "invalid time for posting"
     return False, now, post_time, None

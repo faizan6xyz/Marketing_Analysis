@@ -82,15 +82,6 @@ def job_done(random_uuid, uploaded, failed, state="published"):
 def _utcnow():
     return datetime.now(timezone.utc)
 
-def _to_aware_utc(value):
-    if not value:
-        return None
-    if isinstance(value, str):
-        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
 def _remove_quietly(path):
     if path and os.path.exists(path):
         try:
@@ -107,7 +98,7 @@ def parse_datetime(value: str, require_tz: bool = True):
         return None
     if require_tz and dt.tzinfo is None:
         return None
-    return dt
+    return value
 
 def pin_query(user_id,access_token,media_id,typee):
     base = _utcnow()
@@ -115,7 +106,6 @@ def pin_query(user_id,access_token,media_id,typee):
         sccc.insert__story1(user_id, (base + timedelta(days=i)).isoformat(), access_token,media_id,typee)
 
 def _refresh_core(refresh_token, expire, access, filters):
-    expire = _to_aware_utc(expire)
     if expire is not None and expire - _utcnow() >= REFRESH_MARGIN:
         return access
     if not refresh_token:
@@ -217,7 +207,7 @@ def get_access_token_by_username(token, user_id, username):
     if not access_token or not raw_expiry:
         return None, (jsonify({"error": "missing access_token"}), 400) , None
     refreshed = refresh_pinterest_token(refresh_token, raw_expiry, access_token, token, user_id, username)
-    if refreshed == access_token and _to_aware_utc(raw_expiry) <= _utcnow():
+    if refreshed == access_token and raw_expiry <= _utcnow():
         logger.warning(f"pinterest token expired for user {user_id} username {username}")
         return None, (jsonify({"error": "pinterest token expired, please reconnect"}), 401) , None
     return refreshed, None , account_id

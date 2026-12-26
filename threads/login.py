@@ -183,28 +183,10 @@ def _refresh(expire, access, filters):
 def refresh_threads_token(expire, access, token, user_id, username):
     return _refresh(expire, access, {"username": username, "id": user_id})
 
-def is_iso_datetime(value):
-    try:
-        datetime.fromisoformat(value)
-        return True
-    except (ValueError, TypeError):
-        return False
-
 def refresh_threads_tokenww(expire, access, thread_user_id):
-    if not expire or not is_iso_datetime(expire) :
+    if not expire :
         expire = datetime.now(timezone.utc).isoformat()
     return _refresh(expire, access, {"account_id": thread_user_id})
-
-def parse_aware_timestamp(timestamp: str) -> datetime:
-    try:
-        dt = datetime.fromisoformat(timestamp)
-    except (ValueError, TypeError):
-        logger.error("invalid timestamp %r", timestamp)
-        return None
-    if dt.tzinfo is None:
-        logger.error("Timestamp '%s' has no timezone offset", timestamp)
-        return None
-    return dt.astimezone(timezone.utc)
 
 def add_post_jobs(threads_user_id, access_token, thread_id, typee, comment, message):
     xcccc(threads_user_id, access_token, thread_id, typee)
@@ -371,7 +353,7 @@ def parse_datetime(value: str, require_tz: bool = True):
         return None
     if require_tz and dt.tzinfo is None:
         return None
-    return dt
+    return value
 
 def get_threads_insights(access_token, media_ids, metric_types="views,likes,replies,reposts,quotes,shares"):
     def one(media_id):

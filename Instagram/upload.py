@@ -36,13 +36,6 @@ def _redact(text: str, access_token: str = None) -> str:
         text = text.replace(access_token, "[REDACTED]")
     return text
 
-def _validate_media_url(url: str) -> None:
-    parsed = urlparse(url)
-    if parsed.scheme not in ALLOWED_URL_SCHEMES:
-        raise ValueError(f"Refusing to fetch '{url}': only {ALLOWED_URL_SCHEMES} URLs are allowed.")
-    if not parsed.netloc:
-        raise ValueError(f"'{url}' is not a valid absolute URL.")
-
 def refresh_token11( IG_user_id, access_token):
     resp = session.get("https://graph.instagram.com/refresh_access_token",params={"grant_type": "ig_refresh_access_token", "access_token": access_token},).json()
     new_token = resp.get("access_token")
@@ -79,16 +72,9 @@ def _request_with_retry(method: str, url: str, access_token: str = None, **kwarg
             continue
         return resp
     raise RuntimeError(_redact(f"Request to '{url}' failed after {MAX_RETRIES} attempts: {last_exc}", access_token))
-
-def is_iso_datetime(value):
-    try:
-        datetime.fromisoformat(value)
-        return True
-    except (ValueError, TypeError):
-        return False
     
 def access_tokenvali(account_id,token_expiry):
-    if not token_expiry or not is_iso_datetime(token_expiry) : 
+    if not token_expiry  : 
         access_token = refresh_token11( account_id, access_token)
     return access_token
 
@@ -161,11 +147,22 @@ def wait_for_container(access_token: str, container_id: str, timeout: int = 300,
     raise TimeoutError(f"Container {container_id} did not finish within {timeout}s")
 
 def post_photo(timmmm, user_id : str  ,access_token: str, ig_user_id: str, image_url: str, caption: str = "", media_size: int = None, publish: bool = True,comment = "" , message = "" ) -> str:
+    service = None
     try :
-        _validate_media_url(image_url)
+        delete_file_id = dpp.extract_file_id(image_url)
     except Exception as e :
-        logger.error(f"photo url validation failed for user {user_id} due to {e}")
-        return None
+        delete_file_id = None
+        logger.error(f"unable to extract file id from {image_url} for user {user_id} due to {e}")
+    if delete_file_id:
+        try :
+            service = dpp.get_drive_service(user_id)
+        except Exception as e :
+            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+        if service :
+            try :
+                dpp.deleteFile(service,delete_file_id)
+            except Exception as e :
+                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(days=5)
     if timmmm is None or timmmm.tzinfo is None:
@@ -205,29 +202,13 @@ def post_photo(timmmm, user_id : str  ,access_token: str, ig_user_id: str, image
             return None
         return creation_id
     try :
-        media_id = publish_container('photo', access_token, ig_user_id, creation_id)
+        media_id = publish_container( access_token, ig_user_id, creation_id)
     except Exception as e :
         logger.error(f"unable to publish photo container {creation_id} of user {user_id} due to {e}")
         return None
     if not media_id :
         logger.error(f"publish of photo container {creation_id} returned no media id for user {user_id}")
         return None
-    service = None
-    try :
-        delete_file_id = dpp.extract_file_id(image_url)
-    except Exception as e :
-        delete_file_id = None
-        logger.error(f"unable to extract file id from {image_url} for user {user_id} due to {e}")
-    if delete_file_id:
-        try :
-            service = dpp.get_drive_service(user_id)
-        except Exception as e :
-            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-        if service :
-            try :
-                dpp.deleteFile(service,delete_file_id)
-            except Exception as e :
-                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     try :
         return post_query(ig_user_id,access_token,media_id,"photo")
     except Exception as e :
@@ -235,25 +216,29 @@ def post_photo(timmmm, user_id : str  ,access_token: str, ig_user_id: str, image
         return media_id
 
 def post_video(timmmm, user_id : str  ,access_token: str, ig_user_id: str, video_url: str, media_size: int, caption: str = "", as_reel: bool = True, cover_url: str = None,publish: bool = True, media_duration: int = 0, comment = "" , message = "" ) -> str:
+    service = None
     try :
-        _validate_media_url(video_url)
+        delete_file_id = dpp.extract_file_id(video_url)
+        delete_file_id1 = dpp.extract_file_id(cover_url) if cover_url else None
     except Exception as e :
-        logger.error(f"video url validation failed for user {user_id} due to {e}")
-        return None
+        delete_file_id , delete_file_id1= None
+        logger.error(f"unable to extract file id from {video_url} for user {user_id} due to {e}")
+    if delete_file_id :
+        try :
+            service = dpp.get_drive_service(user_id)
+        except Exception as e :
+            logger.error(f"unable to get service for file deleted from the drive {delete_file_id,delete_file_id1} due to no servie from user {user_id} and {e}")
+        if service :
+            try :
+                dpp.deleteFile(service,delete_file_id)
+                dpp.deleteFile(service,delete_file_id1) if delete_file_id1 else None
+            except Exception as e :
+                logger.error(f"unable to get file deleted from the drive {delete_file_id,delete_file_id1} due to no servie from user {user_id} and {e}")
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(days=5)
     if timmmm is None or timmmm.tzinfo is None:
         logger.error(f"timmmm must be timezone-aware for user {user_id}")
         return None
-    if cover_url is not None:
-        if not as_reel:
-            logger.error(f"cover_url (custom thumbnail) is only supported for Reels, user {user_id}")
-            return None
-        try :
-            _validate_media_url(cover_url)
-        except Exception as e :
-            logger.error(f"cover url validation failed for user {user_id} due to {e}")
-            return None
     try :
         caption = _check_caption(caption)
     except Exception as e :
@@ -309,29 +294,13 @@ def post_video(timmmm, user_id : str  ,access_token: str, ig_user_id: str, video
             return None
         return creation_id
     try :
-        media_id = publish_container("video", access_token, ig_user_id, creation_id)
+        media_id = publish_container( access_token, ig_user_id, creation_id)
     except Exception as e :
         logger.error(f"unable to publish video container {creation_id} of user {user_id} due to {e}")
         return None
     if not media_id :
         logger.error(f"publish of video container {creation_id} returned no media id for user {user_id}")
         return None
-    service = None
-    try :
-        delete_file_id = dpp.extract_file_id(video_url)
-    except Exception as e :
-        delete_file_id = None
-        logger.error(f"unable to extract file id from {video_url} for user {user_id} due to {e}")
-    if delete_file_id :
-        try :
-            service = dpp.get_drive_service(user_id)
-        except Exception as e :
-            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-        if service :
-            try :
-                dpp.deleteFile(service,delete_file_id)
-            except Exception as e :
-                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     try :
         return post_query(ig_user_id,access_token,media_id,"video")
     except Exception as e :
@@ -339,6 +308,24 @@ def post_video(timmmm, user_id : str  ,access_token: str, ig_user_id: str, video
         return media_id
 
 def post_carousel(timmmm, user_id : str  ,access_token: str, ig_user_id: str,   media_size: list[int], media_duration: list[int], media_urls: list[str], is_video: list[bool], caption: str = "", publish: bool = True,comment = "" , message = "" ) -> str:
+    service = None
+    try :
+        service = dpp.get_drive_service(user_id)
+    except Exception as e :
+        logger.error(f"unable to get service for carousel files deleted from the drive due to no servie from user {user_id} and {e}")
+    if service :
+        for media_url in media_urls :
+            try :
+                delete_file_id = dpp.extract_file_id(media_url)
+            except Exception as e :
+                logger.error(f"unable to extract file id from {media_url} for user {user_id} due to {e}")
+                continue
+            if not delete_file_id :
+                continue
+            try :
+                dpp.deleteFile(service,delete_file_id)
+            except Exception as e :
+                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     try :
         if not isinstance(media_duration, list):
             media_duration = json.loads(media_duration[0])
@@ -368,11 +355,6 @@ def post_carousel(timmmm, user_id : str  ,access_token: str, ig_user_id: str,   
         logger.error(f"caption check failed for user {user_id} due to {e}")
         return None
     for url, vid, siz, dura in zip(media_urls, is_video, media_size, media_duration):
-        try :
-            _validate_media_url(url)
-        except Exception as e :
-            logger.error(f"carousel url validation failed for {url} user {user_id} due to {e}")
-            return None
         if vid:
             if siz > MAX_VIDEO_BYTES:
                 logger.error(f"Video exceeds max size of {MAX_VIDEO_BYTES} bytes in carousel for user {user_id}")
@@ -434,31 +416,13 @@ def post_carousel(timmmm, user_id : str  ,access_token: str, ig_user_id: str,   
             return None
         return creation_id
     try :
-        media_id = publish_container('carousel', access_token, ig_user_id, creation_id)
+        media_id = publish_container( access_token, ig_user_id, creation_id)
     except Exception as e :
         logger.error(f"unable to publish carousel container {creation_id} of user {user_id} due to {e}")
         return None
     if not media_id :
         logger.error(f"publish of carousel container {creation_id} returned no media id for user {user_id}")
         return None
-    service = None
-    try :
-        service = dpp.get_drive_service(user_id)
-    except Exception as e :
-        logger.error(f"unable to get service for carousel files deleted from the drive due to no servie from user {user_id} and {e}")
-    if service :
-        for media_url in media_urls :
-            try :
-                delete_file_id = dpp.extract_file_id(media_url)
-            except Exception as e :
-                logger.error(f"unable to extract file id from {media_url} for user {user_id} due to {e}")
-                continue
-            if not delete_file_id :
-                continue
-            try :
-                dpp.deleteFile(service,delete_file_id)
-            except Exception as e :
-                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     try :
         return post_query(ig_user_id,access_token,media_id,"carousel")
     except Exception as e :
@@ -466,11 +430,22 @@ def post_carousel(timmmm, user_id : str  ,access_token: str, ig_user_id: str,   
         return media_id
 
 def post_story( timmmm, user_id : str  ,access_token: str, ig_user_id: str, media_size: int, media_url: str, is_video: bool = False, publish: bool = True, media_duration: int = 0) -> str:
+    service = None
     try :
-        _validate_media_url(media_url)
+        delete_file_id = dpp.extract_file_id(media_url)
     except Exception as e :
-        logger.error(f"story url validation failed for user {user_id} due to {e}")
-        return None
+        delete_file_id = None
+        logger.error(f"unable to extract file id from {media_url} for user {user_id} due to {e}")
+    if delete_file_id :
+        try :
+            service = dpp.get_drive_service(user_id)
+        except Exception as e :
+            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
+        if service :
+            try :
+                dpp.deleteFile(service,delete_file_id)
+            except Exception as e :
+                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     neww = datetime.now(timezone.utc) + timedelta(hours=24)
     newww = datetime.now(timezone.utc) + timedelta(days=5)
     if timmmm is None or timmmm.tzinfo is None:
@@ -525,29 +500,13 @@ def post_story( timmmm, user_id : str  ,access_token: str, ig_user_id: str, medi
             return None
         return creation_id
     try :
-        media_id = publish_container("story", access_token, ig_user_id, creation_id)
+        media_id = publish_container(access_token, ig_user_id, creation_id)
     except Exception as e :
         logger.error(f"unable to publish story container {creation_id} of user {user_id} due to {e}")
         return None
     if not media_id :
         logger.error(f"publish of story container {creation_id} returned no media id for user {user_id}")
         return None
-    service = None
-    try :
-        delete_file_id = dpp.extract_file_id(media_url)
-    except Exception as e :
-        delete_file_id = None
-        logger.error(f"unable to extract file id from {media_url} for user {user_id} due to {e}")
-    if delete_file_id :
-        try :
-            service = dpp.get_drive_service(user_id)
-        except Exception as e :
-            logger.error(f"unable to get service for file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
-        if service :
-            try :
-                dpp.deleteFile(service,delete_file_id)
-            except Exception as e :
-                logger.error(f"unable to get file deleted from the drive {delete_file_id} due to no servie from user {user_id} and {e}")
     try :
         return story_query(ig_user_id,access_token,media_id,"story")
     except Exception as e :
@@ -634,10 +593,19 @@ def story_schedule(ig_user_id,hour,media_id,access_token):
     flat_metrics = {item["name"]: item["values"][0]["value"] for item in insights_resp.get("data", [])}
     return f'{media_id},{flat_metrics.get("views")},,{flat_metrics.get("reach")},{flat_metrics.get("replies")},{flat_metrics.get("shares")},{nav_resp.get("data", [{}])[0].get("total_value", {}).get("breakdowns", [])},{flat_metrics.get("follows")},{profile_resp.get("data", [{}])[0].get("total_value", {}).get("breakdowns", [])},{hour},{meta_resp.get("thumbnail_url")},{one_hour_before}'
 
-def publish_container(typee,access_token: str, ig_user_id: str, creation_id: str) -> str:
-    access_token = refresh_token11(ig_user_id,access_token)
-    published = _post(f"{ig_user_id}/media_publish", {"creation_id": creation_id, "access_token": access_token})
-    return published["id"] if published["id"] else None 
+def publish_container(access_token: str, ig_user_id: str, creation_id: str) :
+    try:
+        access_token = refresh_token11(ig_user_id, access_token)
+        published = _post(f"{ig_user_id}/media_publish",{"creation_id": creation_id, "access_token": access_token},)
+    except Exception as e:
+        logger.error("Publish failed: ig_user_id=%s creation_id=%s error=%s",ig_user_id, creation_id, type(e).__name__)
+        return None
+    media_id = published.get("id")
+    if not media_id:
+        logger.error("No media id returned: ig_user_id=%s creation_id=%s api_error=%s",  ig_user_id, creation_id, published.get("error"))
+        return None
+    logger.info("Published: media_id=%s creation_id=%s", media_id, creation_id)
+    return media_id
 
 def get_media_analytics(ig_user_id , media_id,access_token):
     access_token = refresh_token11(ig_user_id,access_token)

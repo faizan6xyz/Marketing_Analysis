@@ -278,8 +278,7 @@ def _schedule(user_id, platform, account_id, scheduled_time, targets, names,  bo
             if err is not None:
                 raise BadRequest(f"drive upload failed: {err}", 502)
             drive_ids.append(fid)
-    sccc.insert_post(
-        user_id=account["account_id"],scheduled_time=scheduled_time,access_token=account["access_token"],typeee="email_later" if platform == "gmail" else "message_later",text1=f"{json.dumps(targets)}{SCHEDULE_DELIM}{reply}{SCHEDULE_DELIM}{subject}",text2=campaign_name,text3=json.dumps([body, names]),media_id=json.dumps(drive_ids),)
+    sccc.insert_post(user_id=account["account_id"],scheduled_time=scheduled_time,access_token=account["access_token"],typeee="email_later" if platform == "gmail" else "message_later",text1=f"{json.dumps(targets)}{SCHEDULE_DELIM}{reply}{SCHEDULE_DELIM}{subject}",text2=campaign_name,text3=json.dumps([body, names]),media_id=json.dumps(drive_ids),)
     return jsonify({"account": account_id, "status": "scheduled", "scheduled_time": scheduled_time.isoformat()}), 200
 
 def _publish_gmail(user_id, account_id, targets, names, campaign_name, body, reply, subject, media):

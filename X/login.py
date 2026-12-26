@@ -95,12 +95,6 @@ def refresh_x_token11( account_id):
     dbimp.update_rows( TABLE_NAME, {"access_token": new_access, "refresh_token": new_refresh, "token_expire": expire_time}, filters={"account_id": account_id})
     return new_access
 
-def parse_aware_timestamp(timestamp: str) -> datetime:
-    dt = datetime.fromisoformat(timestamp)
-    if dt.tzinfo is None:
-        raise ValueError(f"Timestamp '{timestamp}' has no timezone offset")
-    return dt.astimezone(timezone.utc)
-
 def get_tweet_metrics(x_user_id, tweet_id, access_token):
     access_token = refresh_x_token11(x_user_id)
     headers = {"Authorization": f"Bearer {access_token}"}
@@ -159,7 +153,7 @@ def parse_datetime(value: str, require_tz: bool = True):
         return None
     if require_tz and dt.tzinfo is None:
         return None
-    return dt
+    return value
 
 def get_last_n_tweet_ids(user_id: str, access_token: str, n: int = 20) -> list[str]:
     resp = session.get( f"https://api.twitter.com/2/users/{user_id}/tweets", headers={"Authorization": f"Bearer {access_token}"}, params={"max_results": max(5, min(n, 100)),
