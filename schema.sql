@@ -251,8 +251,6 @@ ALTER TABLE filesystem DROP CONSTRAINT IF EXISTS fk_filesystem;
 ALTER TABLE filesystem ADD CONSTRAINT fk_filesystem FOREIGN KEY (id) REFERENCES users (user_id) ON DELETE CASCADE;
 ALTER TABLE rate_limit DROP CONSTRAINT IF EXISTS fk_rate_limit;
 ALTER TABLE rate_limit ADD CONSTRAINT fk_rate_limit FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;
-ALTER TABLE schedule DROP CONSTRAINT IF EXISTS fk_schedule_user;
-ALTER TABLE schedule ADD CONSTRAINT fk_schedule_user FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;
 
 DROP INDEX IF EXISTS idx_drive_user, idx_gmail_user, idx_instagram_user, idx_pinterst_user,
     idx_threads_user, idx_whatsapp_user, idx_x_user, idx_youtube_user, idx_user_id,
