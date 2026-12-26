@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS schedule (
     text1 TEXT,
     text2 TEXT,
     text3 TEXT,
-    taken INTEGER
+    taken INTEGER NOT NULL DEFAULT 0 
 );
 
 CREATE TABLE IF NOT EXISTS workflow (

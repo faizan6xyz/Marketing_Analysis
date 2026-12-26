@@ -473,72 +473,7 @@ def oauth_callback():
         return jsonify({"status": False, "error": str(e)}), 403
     executor.submit(build_folder, creds, user_id)
     return redirect(homepage, code=302)
-    
-def list_files():
-    body = request.get_json(silent=True) or {}
-    token= body.get("token")
-    tokench = au.process(token=token)
-    service, err = authenticate_and_get_service(tokench["user_id"])
-    if err: return err
-    all_files = []
-    page_token = None
-    while True:
-        response = service.files().list( pageSize=100, fields="nextPageToken, files(id, name, mimeType, modifiedTime, size, webViewLink, webContentLink)", pageToken=page_token).execute()
-        all_files.extend(response.get("files", []))
-        page_token = response.get("nextPageToken")
-        if not page_token:
-            break
-    return jsonify({ "count": len(all_files), "files": all_files })
-
-def append_csv_to_drive(file_id):
-    body = request.get_json(silent=True) or {}
-    token = body.get("token")
-    tokench = au.process(token=token)
-    if not file_id:
-        return jsonify({"error": "File_id is required"}), 500
-    service, err = authenticate_and_get_service(tokench["user_id"])
-    if err:
-        return err
-    body = request.get_json(silent=True) or {}
-    new_rows = body.get("rows")  # expects list of dicts: [{"col1": "val", "col2": "val"}, ...]
-    if not new_rows or not isinstance(new_rows, list):
-        return jsonify({"error": "expected a non-empty 'rows' list"}), 400
-    try:
-        drive_request = service.files().get_media(fileId=file_id)
-        buffer = io.BytesIO()
-        downloader = MediaIoBaseDownload(buffer, drive_request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        buffer.seek(0)
-    except Exception as e:
-        return jsonify({"error": "Failed to read CSV from Google Drive", "details": str(e)}), 500
-    try:
-        existing_df = pd.read_csv(buffer)
-    except pd.errors.EmptyDataError:
-        existing_df = pd.DataFrame()
-    except pd.errors.ParserError:
-        return jsonify({"error": "The existing file is not a valid CSV"}), 400
-    try:
-        new_df = pd.DataFrame(new_rows)
-    except Exception as e:
-        return jsonify({"error": "Invalid row data", "details": str(e)}), 400
-    if not existing_df.empty and list(existing_df.columns) != list(new_df.columns):
-        missing_cols = set(existing_df.columns) - set(new_df.columns)
-        extra_cols = set(new_df.columns) - set(existing_df.columns)
-        if missing_cols or extra_cols:
-            return jsonify({ "error": "Column mismatch between existing CSV and new rows","missing_in_new": list(missing_cols),"unexpected_in_new": list(extra_cols)}), 400
-    combined_df = pd.concat([existing_df, new_df], ignore_index=True)
-    out_buffer = io.BytesIO()
-    combined_df.to_csv(out_buffer, index=False)
-    out_buffer.seek(0)
-    try:
-        media = MediaIoBaseUpload(out_buffer, mimetype="text/csv", resumable=True)
-        service.files().update(fileId=file_id, media_body=media).execute()
-    except Exception as e:
-        return jsonify({"error": "Failed to write updated CSV to Google Drive", "details": str(e)}), 500
-    return jsonify({"status": "ok","rows_added": len(new_df),"total_rows": len(combined_df)}), 200
-
+  
 if __name__ == "__main__":
     # for server        gunicorn -w 4 -b 0.0.0.0:8080 app:app             insread of py app.py
     app.run(host="0.0.0.0", port=8080, debug=True)
