@@ -107,6 +107,7 @@ def workflow_data(id_):
         return _rows_as_lists(cur, cur.fetchall())             # [[message, comment], ...]
 
 def insert_time(user_id, container_id, scheduled_time, access_token):    # time should be give in the isoformat iniitally as argument
+    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert_time skipped for user %s container %s", user_id, container_id)
         return
@@ -114,6 +115,7 @@ def insert_time(user_id, container_id, scheduled_time, access_token):    # time 
         cur.execute("INSERT INTO schedule (user_id, container_id, time, type , access_token) VALUES (%s, %s, %s, %s, %s)", (user_id, container_id, scheduled_time, "container", access_token))
 
 def insert_post(user_id, scheduled_time, access_token, typeee, text1, text2, text3, media_id):    # time should be give in the isoformat iniitally as argument
+    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert_post skipped for user %s type %s", user_id, typeee)
         return
@@ -130,6 +132,7 @@ def insert_posts_bulk(posts):
         execute_values(cur, "INSERT INTO schedule (user_id, time, access_token, type, text1, text2, text3, media_id) VALUES %s", rows,)
 
 def insert__story(user_id, scheduled_time, access_token, media_id, hour, typee):    # time should be give in the isoformat iniitally as argument
+    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert__story skipped for user %s type %s", user_id, typee)
         return
@@ -137,6 +140,7 @@ def insert__story(user_id, scheduled_time, access_token, media_id, hour, typee):
         cur.execute("INSERT INTO schedule (user_id, time, access_token, type,media_id,hour) VALUES (%s, %s, %s, %s, %s, %s)", (user_id, scheduled_time, access_token, typee, media_id, hour))
 
 def insert__story1(user_id, scheduled_time, access_token, media_id, typee):    # time should be give in the isoformat iniitally as argument
+    scheduled_time = scheduled_time.isoformat()
     if not is_valid_iso_format(scheduled_time):
         logger.error("insert__story1 skipped for user %s type %s", user_id, typee)
         return
