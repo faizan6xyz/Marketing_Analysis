@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import uuid
 import magic
 import json
 import logging
@@ -29,6 +31,7 @@ PLATFORMS = ("gmail", "whatsapp")
 SCHEDULE_DELIM = ",1234,+++x"
 WA_ID_RE = re.compile(r"^\d{10,15}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+RESULT_TTL = 300
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config["MAX_CONTENT_LENGTH"] = 62 * 1024 * 1024
@@ -39,16 +42,19 @@ if not frontend:
 CORS(app, origins=[frontend], supports_credentials=True, methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "Request-ID"])
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("campaign_api")
+executor = ThreadPoolExecutor(max_workers=2)
 limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
 
-class BadRequest(Exception):
-    def __init__(self, message, status=400, **extra):
-        super().__init__(message)
-        self.message, self.status, self.extra = message, status, extra
+def new_job():
+    random_uuid = str(uuid.uuid4())
+    dbimp.cache.set(random_uuid, json.dumps({"status": None, "state": "processing"}), ex=300)
+    return random_uuid
 
-@app.errorhandler(BadRequest)
-def _handle_bad_request(e):
-    return jsonify({"error": e.message, **e.extra}), e.status
+def job_failed(random_uuid, error):
+    dbimp.cache.set(random_uuid, json.dumps({"status": False, "state": "failed", "error": str(error)}), ex=RESULT_TTL)
+
+def job_done(random_uuid, uploaded, failed, state="sent"):
+    dbimp.cache.set(random_uuid, json.dumps({"status": True, "state": state, "uploaded": uploaded, "failed": failed}), ex=RESULT_TTL)
 
 def parse_datetime(value, require_tz=True):
     if not value or not isinstance(value, str):
@@ -111,13 +117,17 @@ def _clean_recipients(platform, raw_targets, raw_names):
     targets = parse_json_list(raw_targets)
     names = parse_json_list(raw_names)
     if not targets:
-        raise BadRequest("'target' must be a non-empty JSON list")
+        logger.error("'target' must be a non-empty JSON list")
+        return None , None
     if not names:
-        raise BadRequest("'name' must be a non-empty JSON list")
+        logger.error("'name' must be a non-empty JSON list")
+        return None , None
     if len(targets) != len(names):
-        raise BadRequest("'target' and 'name' must be the same length")
+        logger.error("'target' and 'name' must be the same length")
+        return None , None
     if len(targets) > MAX_TARGETS:
-        raise BadRequest(f"'target' exceeds max of {MAX_TARGETS}")
+        logger.error(f"'target' exceeds max of {MAX_TARGETS}")
+        return None , None
     pattern = WA_ID_RE if platform == "whatsapp" else EMAIL_RE
     cleaned = {}
     invalid = []
@@ -129,7 +139,8 @@ def _clean_recipients(platform, raw_targets, raw_names):
         key = t.lower() if platform == "gmail" else t
         cleaned.setdefault(key, (t, n if isinstance(n, str) else ""))
     if invalid:
-        raise BadRequest("invalid entries in 'target'", invalid=invalid[:10])
+        logger.error("invalid entries in 'target'", invalid=invalid[:10])
+        return None , None
     return [v[0] for v in cleaned.values()], [v[1] for v in cleaned.values()]
 
 def _save_uploads(saved_paths):
@@ -137,7 +148,8 @@ def _save_uploads(saved_paths):
     if not files:
         return [], []
     if len(files) > MAX_MEDIA_ITEMS:
-        raise BadRequest(f"too many media files (max {MAX_MEDIA_ITEMS})")
+        logger.error(f"too many media files (max {MAX_MEDIA_ITEMS})")
+        return None , None
     media, failed = [], []
     for f in files:
         f.stream.seek(0, os.SEEK_END)
@@ -164,49 +176,53 @@ def _save_uploads(saved_paths):
             continue
         media.append({"path": tmp_path,"filename": f.filename,"mime_type": mime,"type": media_category(mime), })
     if not media and failed:
-        raise BadRequest("all file uploads failed")  # see note on `failed=` below
+        logger.error("all file uploads failed")  # see note on `failed=` below
+        return None , None
     return media, failed
 
-def _send_gmail(service, targets, names, subject, body, media):
+def _send_gmail(service, targets, names, subject, body, media, random_uuid):
     paths = [m["path"] for m in media]
     labels = [m.get("filename") or os.path.basename(m["path"]) for m in media]
-    results = []
+    sent = []
+    failed = []
     for recipient, name in zip(targets, names):
         try:
             if paths:
                 gc.send_message_with_attachments(service=service, to=recipient, subject=subject, body_text=body,attachment_paths=paths, attachment_labels=labels, name=name,)
             else:
                 gc.send_message(service=service, to=recipient, subject=subject, body_text=body, name=name)
-            results.append({"to": recipient, "status": "sent"})
+            sent.append( recipient)
         except Exception as e:
             logger.exception("campaign send failed for %s", recipient)
-            results.append({"to": recipient, "status": "failed", "error": str(e)})
-    return results
+            failed.append( recipient)
+    job_done(random_uuid, sent, failed,)
+    return sent
 
-def _send_whatsapp(account_id, access_token, targets, names, body, media):
-    results = []
+def _send_whatsapp(account_id, access_token, targets, names, body, media, random_uuid):
+    sent = []
+    failed = []
     for recipient, name in zip(targets, names):
         try:
             whatt.send_whatsapp_message(PHONE_NUMBER_ID=account_id, ACCESS_TOKEN=access_token,recipient_number=recipient, message_body=personalize(body, name),)
             for m in media:
                 whatt.send_whatsapp_media(PHONE_NUMBER_ID=account_id, ACCESS_TOKEN=access_token,recipient_number=recipient, msg_type=m["type"],path=m["path"], filename=m.get("filename"),)
-            results.append({"to": recipient, "status": "sent"})
+            sent.append( recipient)
         except Exception as e:
             logger.exception("campaign send failed for %s", recipient)
-            results.append({"to": recipient, "status": "failed", "error": str(e)})
-    return results
+            failed.append( recipient)
+    return sent
 
 def _finalize(account_id, platform, campaign_name, reply, subject, results):
-    sent = [r["to"] for r in results if r["status"] == "sent"]
-    if not sent:
-        return sent
+    if not results:
+        return 
     ts = datetime.now(timezone.utc).isoformat()
     try:
         sccc.inert_workflow(campaign_name, reply, subject)
-        dpp.append_to_file(user_id=account_id, platform=platform, filename="campaigns.txt",data_to_append="\n".join(f"{r},{campaign_name},{ts},," for r in sent),)
+        dpp.append_to_file(user_id=account_id, platform=platform, filename="campaigns.txt",data_to_append="\n".join(f"{r},{campaign_name},{ts},," for r in results),)
     except Exception:
         logger.exception("failed to record campaign %s", campaign_name)
-    return sent
+        return None 
+    return results
 
 def _download_attachments(service, file_ids, paths):
     media = []
@@ -265,10 +281,11 @@ def upload_latewhat(account_id, text1, text2, text3, file_id, reply="", subject=
     finally:
         _remove_files(paths)
 
-def _schedule(user_id, platform, account_id, scheduled_time, targets, names,  body, campaign_name, reply, subject, media):
+def _schedule(user_id, platform, account_id, scheduled_time, targets, names,  body, campaign_name, reply, subject, media, random_uuid):
     account = _get_account(platform, user_id, account_id, "account_id,access_token")
     if not account:
-        raise BadRequest(f"{platform} account not connected", 401)
+        logger.error(f"{platform} account not connected", 401)
+        return jsonify({"status" : False , "error" : "account invalidation "}) , 401
     drive_ids = []
     if media:
         service = dpp.get_drive_service(user_id)
@@ -276,19 +293,23 @@ def _schedule(user_id, platform, account_id, scheduled_time, targets, names,  bo
             name = os.path.basename(m.get("filename") or m["path"])
             fid, err = dpp.upload_path_to_drive(service, m["path"], name, m["mime_type"])
             if err is not None:
-                raise BadRequest(f"drive upload failed: {err}", 502)
+                logger.error(f"drive upload failed: {err}", 502)
             drive_ids.append(fid)
     sccc.insert_post(user_id=account["account_id"],scheduled_time=scheduled_time,access_token=account["access_token"],typeee="email_later" if platform == "gmail" else "message_later",text1=f"{json.dumps(targets)}{SCHEDULE_DELIM}{reply}{SCHEDULE_DELIM}{subject}",text2=campaign_name,text3=json.dumps([body, names]),media_id=json.dumps(drive_ids),)
-    return jsonify({"account": account_id, "status": "scheduled", "scheduled_time": scheduled_time.isoformat()}), 200
+    return jsonify({"status" : True,"account": account_id, "status": "scheduled", "scheduled_time": scheduled_time.isoformat()}), 200
 
-def _publish_gmail(user_id, account_id, targets, names, campaign_name, body, reply, subject, media):
+def _publish_gmail(user_id, account_id, targets, names, campaign_name, body, reply, subject, media, random_uuid):
     try:
         service = gc.get_service_web(user_id=user_id, account_id=account_id)
     except Exception:
         logger.exception("gmail service unavailable")
         service = None
+        job_failed()
+        return
     if not service:
-        raise BadRequest("not connected", 401, connect_url="/connect-gmail")
+        logger.error("not connected", 401, connect_url="/connect-gmail")
+        job_failed()
+        return
     results = _send_gmail(service, targets, names, campaign_name, body, media)
     sent = _finalize(account_id, "gmail", campaign_name, reply, subject, results)
     if sent:
@@ -297,30 +318,38 @@ def _publish_gmail(user_id, account_id, targets, names, campaign_name, body, rep
             gc.create_filter(service,{"query": "from:(" + " OR ".join(sent) + ")"},{"addLabelIds": [label_id], "removeLabelIds": []},)
         except Exception:
             logger.exception("failed to create label/filter for %s", campaign_name)
+            job_failed()
+            return
     return results
 
-def _publish_whatsapp(token, user_id, account_id, targets, names, campaign_name, body, reply, subject, media):
+def _publish_whatsapp(token, user_id, account_id, targets, names, campaign_name, body, reply, subject, media, random_uuid):
     row = _get_account("whatsapp", user_id, account_id, "access_token,account_id,token_expire")
     if not row:
-        raise BadRequest("not connected", 401, connect_url="/connect-whatsapp")
+        job_failed()
+        logger.error("not connected", 401, connect_url="/connect-whatsapp")
+        return
     access_token = _ensure_wa_token(row, lambda: whatt.refresh_token(token, row["account_id"], row["access_token"]))
     if not access_token:
-        raise BadRequest("token refresh failed, please reconnect WhatsApp", 502)
+        logger.error("token refresh failed, please reconnect WhatsApp", 502)
+        job_failed()
+        return
     results = _send_whatsapp(row["account_id"], access_token, targets, names, body, media)
     _finalize(row["account_id"], "whatsapp", campaign_name, reply, subject, results)
-    return results
+    return 
 
 @app.route("/", methods=["POST"])
 @limiter.limit("5 per minute")
 def campaign():
-    data = request.get_json(silent=True) or request.form.to_dict()
+    data = request.form
     token = request.cookies.get("token")
     if not token:
-        raise BadRequest("'token' is required")
+        logger.error("'token' is required")
+        return jsonify({"success": False, "error": "session expire"}), 402
     platform = data.get("platform")
     platform = platform.strip().lower() if isinstance(platform, str) else None
     if platform not in PLATFORMS:
-        raise BadRequest("'platform' must be 'gmail' or 'whatsapp'")
+        logger.error("'platform' must be 'gmail' or 'whatsapp'")
+        return jsonify({"success": False, "error": "invalid platform"}), 400
     auth = au.process(token=token)
     if not auth or not auth.get("status"):
         return jsonify({"status": "failed", "reason": (auth or {}).get("reason")}), 403
@@ -332,37 +361,47 @@ def campaign():
     if not publish_now:
         scheduled_time = parse_datetime(data.get("time"))
         if scheduled_time is None:
-            raise BadRequest("invalid or missing date/time")
+            logger.error("invalid or missing date/time")
+            return jsonify({"success": False, "error": "invalid or missing date/time"}), 400
         now = datetime.now(timezone.utc)
         if not (now + MIN_LEAD <= scheduled_time <= now + MAX_LEAD):
-            raise BadRequest("invalid time for the posting")
+            logger.error("invalid time for the posting")
+            return jsonify({"success": False, "error": "timing is not good date/time"}), 400
     campaign_name = str(data.get("campaign_name") or "").strip()
     body = data.get("body")
     reply = data.get("reply") or ""
     subject = data.get("subject") or ""
     account_id = data.get("account_id")
     if not campaign_name:
-        raise BadRequest("'campaign_name' is required")
+        logger.error("'campaign_name' is required")
+        return jsonify({"success": False, "error": "campaign name missing"}), 400
     if not isinstance(body, str) or not body.strip():
-        raise BadRequest("'body' is required")
+        logger.error("'body' is required")
+        return jsonify({"success": False, "error": "body missing"}), 400
     if not account_id:
-        raise BadRequest("'account_id' is required")
+        logger.error("'account_id' is required")
+        return jsonify({"success": False, "error": "accound name missing"}), 400
     targets, names = _clean_recipients(platform, data.get("target"), data.get("name"))
     if not lmmm.checkk(auth.get("token", token), user_id, datetime.now(timezone.utc).isoformat(), len(targets)):
-        raise BadRequest("limit has been reached")
+        logger.error("limit has been reached")
+        return jsonify({"success": False, "error": "limit is exceeded"}), 400
     saved_paths = []
+    random_uuid = new_job()
     try:
         media, failed_uploads = _save_uploads(saved_paths)
+        if not publish_now:
+            return _schedule(user_id, platform, account_id, scheduled_time, targets, names,body, campaign_name, reply, subject, media,random_uuid)
         if platform == "whatsapp":
             for m in media:
                 if m["type"] not in whatt.VALID_MEDIA_TYPES:
-                    raise BadRequest(f"media 'type' must be one of {sorted(whatt.VALID_MEDIA_TYPES)}")
-        if not publish_now:
-            return _schedule(user_id, platform, account_id, scheduled_time, targets, names,body, campaign_name, reply, subject, media)
+                    logger.error(f"media 'type' must be one of {sorted(whatt.VALID_MEDIA_TYPES)}")
+                    return jsonify({"success": False, "error": "invalid file tyoe for whatsapp"}), 400 
+            executor.submit(_publish_whatsapp,token, user_id, account_id, targets, names, campaign_name, body, reply, subject, media , random_uuid)
         if platform == "gmail":
-            results = _publish_gmail(user_id, account_id, targets, names, campaign_name,body, reply, subject, media)
-        else:
-            results = _publish_whatsapp(token, user_id, account_id, targets, names, campaign_name, body, reply, subject, media)
-        return jsonify({"count": len(results), "results": results, "failed_uploads": failed_uploads}), 200
+            executor.submit(_publish_gmail,user_id, account_id, targets, names, campaign_name,body, reply, subject, media, random_uuid)
+        return jsonify({"success": "added", "job_id": random_uuid,"files": media}), 200
     finally:
         _remove_files(saved_paths)
+
+if __name__ == "__main__":
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1", port=5000)
