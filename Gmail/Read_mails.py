@@ -62,10 +62,12 @@ def save_tokens_web(user_id, creds,email_addr=None):
 def get_service_web(user_id,account_id):
     rows = dbimp.select_rows(TABLE_NAME, select="access_token,refresh_token,token_expire", filters={"id": user_id,"account_id":account_id})
     row = rows[0] if rows else None
-    if not row or not row.get("access_token"):
+    if not row or not row["access_token"]:
         return None
-    creds = Credentials(token=row["access_token"], refresh_token=row["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=Clientid, client_secret=Clientsec, scopes=SCOPES)
-    creds.expiry = row["token_expire"] if row.get("token_expire") else None
+    expiry = row["token_expire"]
+    if expiry and expiry.tzinfo is not None:
+        expiry = expiry.astimezone(timezone.utc).replace(tzinfo=None)
+    creds = Credentials(token=row["access_token"], refresh_token=row["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=Clientid, client_secret=Clientsec, scopes=SCOPES ,  expiry=expiry )
     if not creds.valid:
         if creds.expired and creds.refresh_token:
             creds.refresh(Request())
