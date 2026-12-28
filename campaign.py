@@ -221,7 +221,7 @@ def _finalize(account_id, platform, campaign_name, reply, subject, sent):
     try:
         sccc.inert_workflow(campaign_name, reply, subject)
         lines = "\n".join(f"{r},{campaign_name},{ts},," for r in sent)
-        dpp.append_to_file(user_id=account_id, platform=platform, filename="campaigns.txt", data_to_append=lines)
+        dpp.append_to_file(user_id=account_id, platform=platform, filename="campains.txt", data_to_append=lines)
     except Exception:
         logger.exception("failed to record campaign %s", campaign_name)
 

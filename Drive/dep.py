@@ -77,7 +77,7 @@ def load_tokens(user_id):
     refresh_token = row["refresh_token"]
     expiry = row["token_expire"]
     connected = row["connected"]
-    return {"access_token": access_token , "refresh_token": refresh_token, "token_expiry":expiry , "connected": bool(connected) }
+    return {"access_token": access_token , "refresh_token": refresh_token, "token_expire":expiry , "connected": bool(connected) }
 
 def mark_disconnected(user_id):
     dbimp.update_rows(table_name , {"connected" : 0 } , {"id" : user_id} )
@@ -144,7 +144,7 @@ def get_drive_service(user_id):
     tokens = load_tokens(user_id)
     if not tokens or not tokens["connected"]:
         return None
-    expiry = tokens["token_expiry"]
+    expiry = tokens["token_expire"]
     if expiry and expiry.tzinfo is not None:
         expiry = expiry.astimezone(timezone.utc).replace(tzinfo=None)
     creds = Credentials( token=tokens["access_token"], refresh_token=tokens["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=CLIENT_ID, client_secret=CLIENT_SECRET, scopes=SCOPES , expiry=expiry )
